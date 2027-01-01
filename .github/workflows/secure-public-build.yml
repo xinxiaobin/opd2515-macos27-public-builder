@@ -322,6 +322,7 @@ jobs:
           python3 scripts/prepare_runtime_inputs.py check
 
       - name: Compile kernel, pack boot image, and run 4-gate preflight audit
+        id: compile
         env:
           GITHUB_TOKEN: ${{ github.token }}
           UNIXNU_IPSW: ${{ inputs.ipsw_url }}
@@ -329,6 +330,69 @@ jobs:
           set -euo pipefail
           python3 scripts/preflight_audit.py --gate-c-only --suite-filter portable
           bash scripts/build_and_audit.sh
+
+      - name: Collect text-only kernel failure diagnostics
+        if: always() && steps.compile.outcome == 'failure'
+        run: |
+          set -euo pipefail
+          mkdir -p diagnostics
+          out_base="work/UniXNU/out/opd2515/macos-27.3-26C5035r/opd2515_macos"
+          log_dir="${out_base}/logs"
+          obj_dir="${out_base}/tree/build/xnu/ios-obj"
+          framework="${out_base}/tree/.cache/fakeroot/System/Library/Frameworks/Kernel.framework/Versions/A"
+          if [[ -d "${log_dir}" ]]; then
+            for log in "${log_dir}"/kernel-bootstrap.log "${log_dir}"/kernel.log "${log_dir}"/archive-*.log; do
+              [[ -f "${log}" ]] && cp "${log}" diagnostics/
+            done
+          fi
+          {
+            echo "Source revision: $(git rev-parse HEAD)"
+            echo "Generated header and configuration files:"
+            find "${obj_dir}" \
+              \( -name 'mach_ldebug.h' -o -name 'meta_features.h' -o -name 'link.filelist' \) \
+              -type f -print 2>/dev/null || true
+            echo "Relevant generated files:"
+            for path in \
+              "${obj_dir}/DEVELOPMENT_ARM64_BCM2837/osfmk/DEVELOPMENT/startup.o.json" \
+              "${obj_dir}/EXPORT_HDRS/osfmk/mach_ldebug.h" \
+              "${obj_dir}/DEVELOPMENT_ARM64_BCM2837/osfmk/DEVELOPMENT/mach_ldebug.h" \
+              "${obj_dir}/DEVELOPMENT_ARM64_BCM2837/osfmk/EXPORT_HDRS/osfmk/mach_ldebug.h" \
+              "${framework}/Headers/kern/clock.h" \
+              "${framework}/PrivateHeaders/kern/clock.h"; do
+              if [[ -f "${path}" ]]; then
+                printf 'PRESENT %s bytes %s\n' "$(wc -c < "${path}")" "${path}"
+              else
+                printf 'MISSING %s\n' "${path}"
+              fi
+            done
+          } > diagnostics/header-report.txt
+          python3 - <<'PY'
+          import json
+          from pathlib import Path
+
+          base = Path("work/UniXNU/out/opd2515/macos-27.3-26C5035r/opd2515_macos/tree/build/xnu/ios-obj")
+          record = base / "DEVELOPMENT_ARM64_BCM2837/iokit/DEVELOPMENT/IOPlatformExpert.cpo.json"
+          output = Path("diagnostics/compile-record-report.txt")
+          if not record.is_file():
+              output.write_text(f"MISSING {record}\n")
+          else:
+              payload = json.loads(record.read_text().strip().rstrip(","))
+              lines = [f"directory: {payload.get('directory', '')}", "arguments:"]
+              lines.extend(f"  {argument}" for argument in payload.get("arguments", []))
+              output.write_text("\n".join(lines) + "\n")
+          PY
+          cat diagnostics/header-report.txt
+
+      - name: Publish public text-only kernel failure diagnostics
+        if: always() && steps.compile.outcome == 'failure'
+        uses: actions/upload-artifact@v4
+        with:
+          name: public-kernel-failure-${{ github.run_id }}
+          path: |
+            diagnostics/*.log
+            diagnostics/*.txt
+          if-no-files-found: error
+          retention-days: 7
 
       - name: Verify Apple text decryption fileset is present
         run: |
