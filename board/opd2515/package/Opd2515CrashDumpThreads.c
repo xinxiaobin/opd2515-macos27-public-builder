@@ -8,7 +8,7 @@
 #include <kern/task.h>
 #include <kern/thread.h>
 #include <mach/thread_info.h>
-#include <sys/proc.h>
+#include "Opd2515CrashDumpProc.h"
 
 extern void sm8845_usbcon_printf(const char *fmt, ...) __printflike(1, 2);
 extern kern_return_t thread_info(thread_t thread, thread_flavor_t flavor,
@@ -24,16 +24,16 @@ opd2515_ws_threads(int targetPid)
         sm8845_usbcon_printf("\r\n[ws] threads: valid pid required\r\n");
         return;
     }
-    proc_t p = proc_find(targetPid);
+    void *p = opd2515_ws_proc_find(targetPid);
     if (!p) {
         sm8845_usbcon_printf("\r\n[ws] threads: pid %d not found\r\n", targetPid);
         return;
     }
     char procName[48] = {0};
-    proc_name(targetPid, procName, sizeof(procName));
-    task_t task = proc_task(p);
+    opd2515_ws_proc_name(targetPid, procName, sizeof(procName));
+    task_t task = (task_t)opd2515_ws_proc_task(p);
     if (!task) {
-        proc_rele(p);
+        opd2515_ws_proc_rele(p);
         sm8845_usbcon_printf("\r\n[ws] threads: pid %d has no task\r\n", targetPid);
         return;
     }
@@ -57,7 +57,7 @@ opd2515_ws_threads(int targetPid)
         }
     }
     task_unlock(task);
-    proc_rele(p);
+    opd2515_ws_proc_rele(p);
 
     sm8845_usbcon_printf("\r\n[ws] threads: pid=%d name=%s active=%u total=%u shown=%u cap=%u\r\n",
                          targetPid, procName, active, total, count, 96u);

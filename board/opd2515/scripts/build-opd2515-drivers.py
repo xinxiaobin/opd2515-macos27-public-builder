@@ -2407,6 +2407,8 @@ gpu_regs_hdr = KITS / 'Opd2515Gen8Regs.h'
 agx_accel_src = KITS / 'Opd2515AgxAccelerator.cpp'
 crash_dump_src = KITS / 'Opd2515CrashDump.cpp'
 crash_dump_threads_src = KITS / 'Opd2515CrashDumpThreads.c'
+crash_dump_proc_src = KITS / 'Opd2515CrashDumpProc.c'
+crash_dump_proc_hdr = KITS / 'Opd2515CrashDumpProc.h'
 dpu_probe_src = KITS / 'Opd2515DpuProbe.cpp'
 runpy.run_path(str(KITS / 'panel_mask.py'))['write_header'](BOARD_OUT / 'Opd2515PanelMask.h')
 hw_survey_src = KITS / 'Opd2515HwSurvey.cpp'
@@ -2447,8 +2449,9 @@ board_tasks = [
      ('-I', str(KITS), '-DXNU_TARGET_OS_OSX=1', '-mgeneral-regs-only'), False),
     (compile_cpp, crash_dump_src, BOARD_OUT / 'Opd2515CrashDump.o',
          ('-I', str(ROOT / '.cache/xnu-work/osfmk/libsa'), '-mgeneral-regs-only'), True),
-    (compile_bsd_c, crash_dump_threads_src, BOARD_OUT / 'Opd2515CrashDumpThreads.o',
-         ('-DMACH_KERNEL_PRIVATE', '-DMACH_KERNEL', '-mgeneral-regs-only'), True),
+    (compile_c, crash_dump_threads_src, BOARD_OUT / 'Opd2515CrashDumpThreads.o',
+         ('-I', str(ROOT / '.cache/xnu-work/osfmk/libsa'), '-DMACH_KERNEL_PRIVATE', '-DMACH_KERNEL', '-mgeneral-regs-only'), True),
+    (compile_bsd_c, crash_dump_proc_src, BOARD_OUT / 'Opd2515CrashDumpProc.o', (), True),
     (compile_cpp, dpu_probe_src, BOARD_OUT / 'Opd2515DpuProbe.o', ('-I', str(BOARD_OUT), '-mgeneral-regs-only'), True),
     (compile_cpp, hw_survey_src, BOARD_OUT / 'Opd2515HwSurvey.o', ('-mgeneral-regs-only',), True),
     (compile_cpp, buttons_src, BOARD_OUT / 'Opd2515Buttons.o', ('-mgeneral-regs-only',), True),
@@ -3275,6 +3278,7 @@ objects = [
     agx_accel_late, BOARD_OUT / 'surf-bindings.o', BOARD_OUT / 'surf-addresses.o',
     BOARD_OUT / 'Opd2515CrashDump.o',
     BOARD_OUT / 'Opd2515CrashDumpThreads.o',
+    BOARD_OUT / 'Opd2515CrashDumpProc.o',
     BOARD_OUT / 'Opd2515DpuProbe.o',
     BOARD_OUT / 'Opd2515HwSurvey.o',
     BOARD_OUT / 'Opd2515Buttons.o',
@@ -3401,6 +3405,9 @@ sources = [
     gpu_probe_src,
     agx_accel_src,
     crash_dump_src,
+    crash_dump_threads_src,
+    crash_dump_proc_src,
+    crash_dump_proc_hdr,
     dpu_probe_src,
     hw_survey_src,
     buttons_src,

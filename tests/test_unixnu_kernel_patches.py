@@ -960,12 +960,18 @@ class UniXnuKernelPatchTests(unittest.TestCase):
             self.assertIn("IOReturn getProtectionOptions(uint64_t *options) override {", nld_text)
 
     def test_ws_thread_walk_uses_c_translation_unit(self) -> None:
-        """Replay the read-only Mach-private walk with native BSD C headers."""
+        """Keep the Mach-private walk and BSD proc calls in separate header domains."""
         package = BOARD_DIR / "package"
         cpp = (package / "Opd2515CrashDump.cpp").read_text(encoding="utf-8")
         c_path = package / "Opd2515CrashDumpThreads.c"
+        proc_path = package / "Opd2515CrashDumpProc.c"
+        header_path = package / "Opd2515CrashDumpProc.h"
         self.assertTrue(c_path.is_file(), "Missing C translation unit for Mach-private thread layouts")
+        self.assertTrue(proc_path.is_file(), "Missing native BSD proc wrapper translation unit")
+        self.assertTrue(header_path.is_file(), "Missing shared proc wrapper declarations")
         c = c_path.read_text(encoding="utf-8")
+        proc = proc_path.read_text(encoding="utf-8")
+        header = header_path.read_text(encoding="utf-8")
         builder = BUILD_DRIVERS_PY.read_text(encoding="utf-8")
 
         self.assertNotIn("MACH_KERNEL_PRIVATE", cpp)
@@ -978,32 +984,70 @@ class UniXnuKernelPatchTests(unittest.TestCase):
         self.assertNotIn("IOKit/", c)
         self.assertNotIn("reinterpret_cast", c)
         self.assertNotIn("static_cast", c)
+        self.assertNotIn("#include <sys/proc.h>", c)
+        self.assertIn('#include "Opd2515CrashDumpProc.h"', c)
         for needle in (
             "#include <kern/task.h>", "#include <kern/thread.h>",
-            "#include <mach/thread_info.h>", "#include <sys/proc.h>",
-            "opd2515_ws_threads(int targetPid)",
+            "#include <mach/thread_info.h>", "opd2515_ws_threads(int targetPid)",
             "thread_t threadRefs[96];", "thread_reference(thread);",
             "thread_deallocate(thread);", "task_lock(task);", "task_unlock(task);",
-            "proc_rele(p);", "thread_info(thread, THREAD_EXTENDED_INFO,",
+            "void *p = opd2515_ws_proc_find(targetPid);",
+            "opd2515_ws_proc_name(targetPid, procName, sizeof(procName));",
+            "task_t task = (task_t)opd2515_ws_proc_task(p);",
+            "opd2515_ws_proc_rele(p);", "thread_info(thread, THREAD_EXTENDED_INFO,",
             "_Static_assert(sizeof(threadRefs) < 4096,",
+            "targetPid, procName, active, total, count, 96u",
         ):
             self.assertIn(needle, c)
         self.assertNotIn("thread_get_state", c)
+        self.assertNotRegex(c, r"(?<![A-Za-z0-9_])proc_(?:find|name|task|rele)\s*\(")
+        capture = c[c.index("task_lock(task);"):]
+        self.assertLess(capture.index("thread_reference(thread);"), capture.index("task_unlock(task);"))
+        self.assertLess(capture.index("task_unlock(task);"), capture.index("opd2515_ws_proc_rele(p);"))
+
+        self.assertIn("#pragma once", header)
+        for declaration in (
+            "void *opd2515_ws_proc_find(int pid);",
+            "void opd2515_ws_proc_name(int pid, char *name, int size);",
+            "void *opd2515_ws_proc_task(void *proc);",
+            "void opd2515_ws_proc_rele(void *proc);",
+        ):
+            self.assertIn(declaration, header)
+        for function in ("opd2515_ws_proc_find", "opd2515_ws_proc_name",
+                         "opd2515_ws_proc_task", "opd2515_ws_proc_rele"):
+            self.assertRegex(proc, rf"\b{function}\s*\(")
+        self.assertIn("#include <sys/proc.h>", proc)
+        self.assertIn('#include "Opd2515CrashDumpProc.h"', proc)
+        for call in ("proc_find(pid)", "proc_name(pid, name, size)",
+                     "proc_task((proc_t)proc)", "proc_rele((proc_t)proc)"):
+            self.assertIn(call, proc)
+        self.assertNotRegex(proc, r"extern\s+[^;]*\bproc_(?:find|name|task|rele)\s*\(")
 
         self.assertIn("crash_dump_threads_src = KITS / 'Opd2515CrashDumpThreads.c'", builder)
-        self.assertIn(
-            "(compile_bsd_c, crash_dump_threads_src, BOARD_OUT / 'Opd2515CrashDumpThreads.o',",
-            builder,
-            "Thread walk must replay the BSD C record, without Mach libsa headers",
-        )
-        self.assertNotIn("(compile_c, crash_dump_threads_src,", builder)
-        task_start = builder.index("(compile_bsd_c, crash_dump_threads_src,")
-        task_end = builder.index("\n    (compile_cpp, dpu_probe_src,", task_start)
-        for flag in ("'-DMACH_KERNEL_PRIVATE'", "'-DMACH_KERNEL'"):
-            self.assertIn(flag, builder[task_start:task_end])
-        self.assertNotIn("libsa", builder[task_start:task_end])
-        self.assertIn("BOARD_OUT / 'Opd2515CrashDumpThreads.o',", builder)
+        self.assertIn("crash_dump_proc_src = KITS / 'Opd2515CrashDumpProc.c'", builder)
+        thread_anchor = "(compile_c, crash_dump_threads_src, BOARD_OUT / 'Opd2515CrashDumpThreads.o',"
+        proc_anchor = "(compile_bsd_c, crash_dump_proc_src, BOARD_OUT / 'Opd2515CrashDumpProc.o',"
+        self.assertIn(thread_anchor, builder)
+        self.assertIn(proc_anchor, builder)
+        self.assertNotIn("(compile_bsd_c, crash_dump_threads_src,", builder)
         self.assertNotIn("(compile_cpp, crash_dump_threads_src,", builder)
+        task_start = builder.index(thread_anchor)
+        task_end = builder.index("\n    " + proc_anchor, task_start)
+        thread_task = builder[task_start:task_end]
+        for flag in ("'-DMACH_KERNEL_PRIVATE'", "'-DMACH_KERNEL'", "'-mgeneral-regs-only'",
+                     "'-I', str(ROOT / '.cache/xnu-work/osfmk/libsa')"):
+            self.assertIn(flag, thread_task)
+        proc_end = builder.index("\n    (compile_cpp, dpu_probe_src,", task_end)
+        proc_task = builder[task_end:proc_end]
+        self.assertNotIn("libsa", proc_task)
+        self.assertNotIn("'-DMACH_KERNEL_PRIVATE'", proc_task)
+        self.assertNotIn("'-DMACH_KERNEL'", proc_task)
+
+        archive_start = builder.index("objects = [")
+        archive_end = builder.index("audit_driver_objects(objects)", archive_start)
+        archive = builder[archive_start:archive_end]
+        self.assertIn("BOARD_OUT / 'Opd2515CrashDumpThreads.o',", archive)
+        self.assertIn("BOARD_OUT / 'Opd2515CrashDumpProc.o',", archive)
 
     def test_compile_record_uses_real_generated_osfmk_headers(self) -> None:
         """Board replay must see XNU's generated mach_ldebug.h, without fake headers."""
