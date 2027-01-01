@@ -604,7 +604,8 @@ static void waits_for_all(bool inject_early) {     // a call must not return whi
     for (int write = 0; write < 2; ++write) {
         struct job j = { .rc = 99 };
         pthread_mutex_lock(&c_lock);
-        f_bad_lba = WIN_FIRST + 10u; f_hold_lba = WIN_FIRST + 64u; memset(c_count, 0, sizeof c_count);
+        // Both directions must reach the held prefix before the failing block can end the call.
+        f_bad_lba = WIN_FIRST + 192u; f_hold_lba = WIN_FIRST + 64u; memset(c_count, 0, sizeof c_count);
         c_wait_rc = &j.rc; c_wait_seen = c_wait_early = 0u; c_wait_inject = inject_early;
         c_wait_pending = c_wait_held = 0u;
         pthread_mutex_unlock(&c_lock);
