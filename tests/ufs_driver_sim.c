@@ -564,7 +564,20 @@ static void s_waits_for_all(void) {     // a call must not return while the cont
     for (int write = 0; write < 2; ++write) {
         struct job j; f_bad_lba = WIN_FIRST + 10u; f_hold_lba = WIN_FIRST + 64u; memset(c_count, 0, sizeof c_count); job_start(&j, write, 0, 256u, 3u);
         for (int i = 0; i < 2000 && c_count[write ? 0x8a : 0x88] < 5u; ++i) real_sleep(100000);
-        real_sleep(20000000); CHECK(j.rc == 99, "returned with %#x still on their way", pending()); f_hold_lba = 0; pthread_join(j.t, NULL); CHECK(j.rc != 0 && !pending(), "result %d", j.rc); f_bad_lba = ~0ull;
+        real_sleep(20000000);
+        if (j.rc != 99) {
+            uint32_t in_flight, alloc, err, done, cpending, cheld, cresets, commands;
+            uint64_t hold_lba;
+            lck_spin_lock(&g_q_lock);
+            in_flight = g_q.in_flight_mask; alloc = g_q.alloc_mask; err = g_q.err_mask; done = g_q.done_mask;
+            pthread_mutex_lock(&c_lock);
+            cpending = c_pending & 0xffffu; cheld = c_held; cresets = c_resets; hold_lba = f_hold_lba; commands = c_count[write ? 0x8a : 0x88];
+            pthread_mutex_unlock(&c_lock);
+            lck_spin_unlock(&g_q_lock);
+            fprintf(stderr, "WAITS_FOR_ALL %s: rc=%d pending=%#x held=%#x resets=%u hold_lba=%llu commands=%u q_inflight=%#x q_alloc=%#x q_err=%#x q_done=%#x\n",
+                write ? "write" : "read", j.rc, cpending, cheld, cresets, (unsigned long long)hold_lba, commands, in_flight, alloc, err, done);
+        }
+        CHECK(j.rc == 99, "returned with %#x still on their way", pending()); f_hold_lba = 0; pthread_join(j.t, NULL); CHECK(j.rc != 0 && !pending(), "result %d", j.rc); f_bad_lba = ~0ull;
     }
 }
 static void s_fua(void) { uint8_t *p = buffer(5); CHECK(sm8845_ufs_write_blocks(WIN_FIRST, 100u, p, 0) == 0 && !c_fua, "not asked for"); CHECK(sm8845_ufs_write_blocks(WIN_FIRST, 100u, p, 1) == 0 && c_fua == 2u, "force unit access: %u commands", c_fua); }

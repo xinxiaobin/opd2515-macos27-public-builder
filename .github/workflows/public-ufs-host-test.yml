@@ -1,0 +1,38 @@
+name: Public UFS Wait Diagnostic
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  ufs-wait-diagnostic:
+    name: UFS call completion host diagnostic
+    runs-on: macos-26
+    timeout-minutes: 15
+    steps:
+      - name: Enforce public manual-only test
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVENT_PRIVATE: ${{ github.event.repository.private }}
+          EVENT_NAME: ${{ github.event_name }}
+          REPO_SLUG: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          test "${EVENT_NAME}" = "workflow_dispatch"
+          test "${EVENT_PRIVATE}" = "false"
+          test "$(gh api "repos/${REPO_SLUG}" --jq '.private')" = "false"
+
+      - name: Checkout public source
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+          persist-credentials: false
+
+      - name: Run UFS completion regression with failure snapshot
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 -m unittest -v \
+            tests.test_ufs_driver_sim.UfsDriverSimTests.test_a_call_waits_for_all
