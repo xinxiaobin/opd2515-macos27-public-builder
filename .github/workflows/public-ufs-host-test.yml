@@ -9,6 +9,7 @@ on:
         default: "macos-26"
         type: choice
         options:
+          - "macos-latest"
           - "macos-26"
           - "ubuntu-latest"
 
