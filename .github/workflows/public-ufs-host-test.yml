@@ -35,4 +35,4 @@ jobs:
         run: |
           set -euo pipefail
           python3 -m unittest -v \
-            tests.test_ufs_driver_sim.UfsDriverSimTests.test_a_call_waits_for_all
+            tests.test_ufs_driver_sim.UfsDriverSimTests.test_a_call_waits_for_all_its_commands
