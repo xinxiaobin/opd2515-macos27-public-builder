@@ -600,56 +600,56 @@ static void s_real_errors(void) {       // what stays an error is reported as on
     }
     f_bad_lba = ~0ull; f_op = 0x35; f_ocs = 100; CHECK(sm8845_ufs_sync() != 0, "nothing was made durable"); f_ocs = 0; CHECK(sm8845_ufs_sync() == 0 && c_syncs == 1u, "the next one works");
 }
-static void waits_for_all(bool inject_early) {     // a call must not return while the controller still has commands with its memory
-    for (int write = 0; write < 2; ++write) {
-        struct job j = { .rc = 99 };
-        pthread_mutex_lock(&c_lock);
-        // Both directions must reach the held prefix before the failing block can end the call.
-        f_bad_lba = WIN_FIRST + 192u; f_hold_lba = WIN_FIRST + 64u; memset(c_count, 0, sizeof c_count);
-        c_wait_rc = &j.rc; c_wait_seen = c_wait_early = 0u; c_wait_inject = inject_early;
-        c_wait_pending = c_wait_held = 0u;
-        pthread_mutex_unlock(&c_lock);
-        job_start(&j, write, 0, 256u, 3u);
-        struct timespec until; clock_gettime(CLOCK_REALTIME, &until); until.tv_sec += 5;
-        pthread_mutex_lock(&c_lock);
-        while (!c_wait_seen && pthread_cond_timedwait(&c_cond, &c_lock, &until) != ETIMEDOUT) {}
-        const bool seen = c_wait_seen != 0u, early = c_wait_early != 0u;
-        const uint32_t at_probe = c_wait_pending | c_wait_held;
-        if (!seen) {
-            fprintf(stderr, "WAIT_PROBE_TIMEOUT %s: rc=%d commands=%u pending=%#x held=%#x hold_lba=%llu\n",
-                write ? "write" : "read", j.rc, c_count[write ? 0x8a : 0x88], c_pending, c_held,
-                (unsigned long long)f_hold_lba);
-        }
-        pthread_mutex_unlock(&c_lock);
-        CHECK(seen, "a command held at the requested LBA was not observed");
-        CHECK(at_probe != 0u, "the held-command probe fired with an empty controller queue");
-
-        if (j.rc != 99) {
-            uint32_t in_flight, alloc, err, done, cpending, cheld, cresets, commands;
-            uint64_t hold_lba;
-            lck_spin_lock(&g_q_lock);
-            in_flight = g_q.in_flight_mask; alloc = g_q.alloc_mask; err = g_q.err_mask; done = g_q.done_mask;
-            pthread_mutex_lock(&c_lock);
-            cpending = c_pending & 0xffffu; cheld = c_held; cresets = c_resets; hold_lba = f_hold_lba; commands = c_count[write ? 0x8a : 0x88];
-            pthread_mutex_unlock(&c_lock);
-            lck_spin_unlock(&g_q_lock);
-            fprintf(stderr, "WAITS_FOR_ALL %s: rc=%d pending=%#x held=%#x resets=%u hold_lba=%llu commands=%u q_inflight=%#x q_alloc=%#x q_err=%#x q_done=%#x\n",
-                write ? "write" : "read", j.rc, cpending, cheld, cresets, (unsigned long long)hold_lba, commands, in_flight, alloc, err, done);
-        }
-        CHECK(!early, "returned with %#x still on their way", pending());
-        pthread_mutex_lock(&c_lock); f_hold_lba = 0; pthread_cond_broadcast(&c_cond); pthread_mutex_unlock(&c_lock);
-        pthread_join(j.t, NULL);
-        pthread_mutex_lock(&c_lock);
-        const bool early_after_join = c_wait_early != 0u;
-        c_wait_rc = NULL; c_wait_inject = 0u;
-        pthread_mutex_unlock(&c_lock);
-        CHECK(!early_after_join, "returned while its commands are still pending");
-        CHECK(j.rc != 0 && !pending(), "result %d", j.rc);
-        f_bad_lba = ~0ull;
+static void waits_for_all(bool write, bool inject_early) {     // one direction per process: return only after the controller forgets every command
+    struct job j = { .rc = 99 };
+    pthread_mutex_lock(&c_lock);
+    // The request must reach the held prefix before the failing block can end the call.
+    f_bad_lba = WIN_FIRST + 192u; f_hold_lba = WIN_FIRST + 64u; memset(c_count, 0, sizeof c_count);
+    c_wait_rc = &j.rc; c_wait_seen = c_wait_early = 0u; c_wait_inject = inject_early;
+    c_wait_pending = c_wait_held = 0u;
+    pthread_mutex_unlock(&c_lock);
+    job_start(&j, write, 0, 256u, 3u);
+    struct timespec until; clock_gettime(CLOCK_REALTIME, &until); until.tv_sec += 5;
+    pthread_mutex_lock(&c_lock);
+    while (!c_wait_seen && pthread_cond_timedwait(&c_cond, &c_lock, &until) != ETIMEDOUT) {}
+    const bool seen = c_wait_seen != 0u, early = c_wait_early != 0u;
+    const uint32_t at_probe = c_wait_pending | c_wait_held;
+    if (!seen) {
+        fprintf(stderr, "WAIT_PROBE_TIMEOUT %s: rc=%d commands=%u pending=%#x held=%#x hold_lba=%llu\n",
+            write ? "write" : "read", j.rc, c_count[write ? 0x8a : 0x88], c_pending, c_held,
+            (unsigned long long)f_hold_lba);
     }
+    pthread_mutex_unlock(&c_lock);
+    CHECK(seen, "a command held at the requested LBA was not observed");
+    CHECK(at_probe != 0u, "the held-command probe fired with an empty controller queue");
+
+    if (j.rc != 99) {
+        uint32_t in_flight, alloc, err, done, cpending, cheld, cresets, commands;
+        uint64_t hold_lba;
+        lck_spin_lock(&g_q_lock);
+        in_flight = g_q.in_flight_mask; alloc = g_q.alloc_mask; err = g_q.err_mask; done = g_q.done_mask;
+        pthread_mutex_lock(&c_lock);
+        cpending = c_pending & 0xffffu; cheld = c_held; cresets = c_resets; hold_lba = f_hold_lba; commands = c_count[write ? 0x8a : 0x88];
+        pthread_mutex_unlock(&c_lock);
+        lck_spin_unlock(&g_q_lock);
+        fprintf(stderr, "WAITS_FOR_ALL %s: rc=%d pending=%#x held=%#x resets=%u hold_lba=%llu commands=%u q_inflight=%#x q_alloc=%#x q_err=%#x q_done=%#x\n",
+            write ? "write" : "read", j.rc, cpending, cheld, cresets, (unsigned long long)hold_lba, commands, in_flight, alloc, err, done);
+    }
+    CHECK(!early, "returned with %#x still on their way", pending());
+    pthread_mutex_lock(&c_lock); f_hold_lba = 0; pthread_cond_broadcast(&c_cond); pthread_mutex_unlock(&c_lock);
+    pthread_join(j.t, NULL);
+    pthread_mutex_lock(&c_lock);
+    const bool early_after_join = c_wait_early != 0u;
+    c_wait_rc = NULL; c_wait_inject = 0u;
+    pthread_mutex_unlock(&c_lock);
+    CHECK(!early_after_join, "returned while its commands are still pending");
+    CHECK(j.rc != 0 && !pending(), "result %d", j.rc);
+    f_bad_lba = ~0ull;
 }
-static void s_waits_for_all(void) { waits_for_all(false); }
-static void s_waits_for_all_early_return(void) { waits_for_all(true); }   // the probe itself must reject a controlled early return
+
+static void s_waits_for_all(void) { waits_for_all(false, false); }
+static void s_waits_for_all_write(void) { waits_for_all(true, false); }
+static void s_waits_for_all_early_return(void) { waits_for_all(false, true); }   // the probe itself must reject a controlled early return
 static void s_fua(void) { uint8_t *p = buffer(5); CHECK(sm8845_ufs_write_blocks(WIN_FIRST, 100u, p, 0) == 0 && !c_fua, "not asked for"); CHECK(sm8845_ufs_write_blocks(WIN_FIRST, 100u, p, 1) == 0 && c_fua == 2u, "force unit access: %u commands", c_fua); }
 static void s_silent(void) {    // five requests without an answer; the author's driver gives the disk up after four
     uint8_t *p = buffer(7), *q = buffer(0);
@@ -956,7 +956,7 @@ static const struct { const char *name; void (*fn)(void); int want; } g_all[] = 
 #ifdef HAVE_SLEEP
     { "sleep", s_sleep, 0 },
 #endif
-    { "keeps", s_keeps, 0 }, { "busy", s_busy, 0 }, { "slow_start", s_slow_start, 0 }, { "real_errors", s_real_errors, 0 }, { "waits_for_all", s_waits_for_all, 0 }, { "waits_for_all_early_return", s_waits_for_all_early_return, 1 }, { "fua", s_fua, 0 }, { "one_reset", s_one_reset, 0 },
+    { "keeps", s_keeps, 0 }, { "busy", s_busy, 0 }, { "slow_start", s_slow_start, 0 }, { "real_errors", s_real_errors, 0 }, { "waits_for_all", s_waits_for_all, 0 }, { "waits_for_all_write", s_waits_for_all_write, 0 }, { "waits_for_all_early_return", s_waits_for_all_early_return, 1 }, { "fua", s_fua, 0 }, { "one_reset", s_one_reset, 0 },
     { "silent_many", s_silent_many, 0 }, { "silent_pages", s_silent_pages, 0 }, { "silent_more", s_silent_more, 0 }, { "silent_write", s_silent_write, 0 }, { "no_clear", s_no_clear, 42 }, { "few_slots", s_few_slots, 0 },
     { "no_stop_many", s_no_stop_many, 42 }, { "preconditions", s_preconditions, 0 }, { "proof_reset", s_proof_reset, 0 }, { "switch_load", s_switch_load, 0 },
     { "boost", s_boost, 0 }, { "plain", s_plain, 0 }, { "sync", s_sync, 0 }, { "errors", s_errors, 0 }, { "silent", s_silent, 0 }, { "silent_sync", s_silent_sync, 0 }, { "resets", s_resets, 0 },

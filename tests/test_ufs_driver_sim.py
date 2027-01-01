@@ -176,6 +176,8 @@ class UfsDriverSimTests(unittest.TestCase):
     def test_a_call_waits_for_all_its_commands(self) -> None:
         self.run_sim("waits_for_all")
 
+        self.run_sim("waits_for_all_write")
+
     def test_wait_probe_rejects_controlled_early_return(self) -> None:
         stderr = self.run_sim("waits_for_all_early_return")
         self.assertIn(": !early:", stderr)
