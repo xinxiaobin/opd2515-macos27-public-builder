@@ -51,6 +51,9 @@ jobs:
           set -euo pipefail
           bash scripts/setup_build.sh
           (cd work/UniXNU && ./unixnu defconfig opd2515_macos_defconfig && ./unixnu fetch && ./unixnu status)
+          # Generate and validate the same local public prerequisite as the full build.
+          # No installation policy or proprietary image is reused or published.
+          python3 scripts/prepare_runtime_inputs.py build-root-policies
 
       - name: Build only the kernel and capture bootstrap evidence
         id: kernel
@@ -59,10 +62,11 @@ jobs:
           UNIXNU_DEVICE: ${{ github.workspace }}/board/opd2515
         run: |
           set -uo pipefail
+          mkdir -p "${GITHUB_WORKSPACE}/diagnostics"
           cd work/UniXNU
           unset SDKROOT
           export LC_ALL=C
-          ./unixnu kernel --skip-prelink
+          ./unixnu kernel --skip-prelink 2>&1 | tee "${GITHUB_WORKSPACE}/diagnostics/kernel-command.log"
           result=$?
           echo "result=${result}" >> "$GITHUB_OUTPUT"
           echo "Kernel command exit code: ${result}"
@@ -70,25 +74,33 @@ jobs:
 
       - name: Collect text-only build diagnostics
         if: always() && steps.kernel.outcome != 'skipped'
+        env:
+          KERNEL_RESULT: ${{ steps.kernel.outputs.result }}
         run: |
           set -euo pipefail
           cd work/UniXNU
           mkdir -p "${GITHUB_WORKSPACE}/diagnostics"
-          log_dir="out/opd2515/macos-27.3-26C5035r/opd2515_macos/logs"
+          out_base="out/opd2515/macos-27.3-26C5035r/opd2515_macos"
+          log_dir="${out_base}/logs"
+          obj_dir="${out_base}/tree/build/xnu/ios-obj"
+          framework="${out_base}/tree/.cache/fakeroot/System/Library/Frameworks/Kernel.framework/Versions/A"
           if [[ -d "${log_dir}" ]]; then
             cp "${log_dir}"/*.log "${GITHUB_WORKSPACE}/diagnostics/" 2>/dev/null || true
           fi
           {
             echo "Source revision: $(git rev-parse HEAD)"
+            echo "Kernel command result: ${KERNEL_RESULT:-unknown}"
             echo "Generated header and configuration files:"
-            find build/xnu/ios-obj \
+            find "${obj_dir}" \
               \( -name 'mach_ldebug.h' -o -name 'meta_features.h' -o -name 'link.filelist' \) \
               -type f -print 2>/dev/null || true
             echo "Relevant generated files:"
             for path in \
-              build/xnu/ios-obj/DEVELOPMENT_ARM64_BCM2837/osfmk/DEVELOPMENT/startup.o.json \
-              build/xnu/ios-obj/DEVELOPMENT_ARM64_BCM2837/osfmk/EXPORT_HDRS/osfmk/mach_ldebug.h \
-              build/xnu/ios-obj/DEVELOPMENT_ARM64_BCM2837/osfmk/EXPORT_HDRS/osfmk/kern/clock.h; do
+              "${obj_dir}/DEVELOPMENT_ARM64_BCM2837/osfmk/DEVELOPMENT/startup.o.json" \
+              "${obj_dir}/EXPORT_HDRS/osfmk/mach_ldebug.h" \
+              "${obj_dir}/DEVELOPMENT_ARM64_BCM2837/osfmk/EXPORT_HDRS/osfmk/mach_ldebug.h" \
+              "${framework}/Headers/kern/clock.h" \
+              "${framework}/PrivateHeaders/kern/clock.h"; do
               if [[ -f "${path}" ]]; then
                 printf 'PRESENT %s bytes %s\n' "$(wc -c < "${path}")" "${path}"
               else
