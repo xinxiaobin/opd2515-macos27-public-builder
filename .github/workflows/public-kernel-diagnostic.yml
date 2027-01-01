@@ -2,14 +2,6 @@ name: Public Kernel Bootstrap Diagnostic
 
 on:
   workflow_dispatch:
-    inputs:
-      runner_label:
-        description: Supported Apple Silicon diagnostic runner
-        type: choice
-        default: macos-26
-        options:
-          - macos-26
-          - macos-15
 
 permissions:
   contents: read
@@ -21,7 +13,7 @@ concurrency:
 jobs:
   kernel-bootstrap:
     name: Reproduce clean-tree kernel bootstrap
-    runs-on: ${{ inputs.runner_label }}
+    runs-on: macos-26
     timeout-minutes: 90
     steps:
       - name: Enforce public manual-only diagnostic
@@ -69,7 +61,11 @@ jobs:
           GITHUB_TOKEN: ${{ github.token }}
           UNIXNU_DEVICE: ${{ github.workspace }}/board/opd2515
         run: |
+          # Actions uses bash -e. Disable it only around the captured pipeline so
+          # its real exit code reaches the diagnostic collection and final gate.
+          set +e
           set -uo pipefail
+          xcodebuild -version
           mkdir -p "${GITHUB_WORKSPACE}/diagnostics"
           cd work/UniXNU
           unset SDKROOT

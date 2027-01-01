@@ -242,6 +242,11 @@ def compile_record(record, src, dst, extra=(), werror=True):
     cmd += ['-Wall', '-Wextra']
     if werror:
         cmd.append('-Werror')
+    generated_headers = str(obj_root / 'osfmk/DEVELOPMENT')
+    include_dirs = {value[2:] for value in cmd if value.startswith('-I') and len(value) > 2}
+    include_dirs.update(cmd[index + 1] for index, value in enumerate(cmd[:-1]) if value == '-I')
+    if generated_headers not in include_dirs:
+        cmd += ['-I', generated_headers]
     cmd += ['-Wno-unused-parameter', '-Wno-unnecessary-virtual-specifier', '-Wno-c99-designator',
             '-Wno-reorder-init-list', '-Wno-deprecated-enum-enum-conversion',
             '-I', str(ROOT / '.cache/xnu-work/osfmk'), *extra]

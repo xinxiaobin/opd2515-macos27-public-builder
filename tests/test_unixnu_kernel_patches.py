@@ -959,6 +959,115 @@ class UniXnuKernelPatchTests(unittest.TestCase):
             self.assertIn("uint64_t protectionBits() override {", nld_text)
             self.assertIn("IOReturn getProtectionOptions(uint64_t *options) override {", nld_text)
 
+    def test_compile_record_uses_real_generated_osfmk_headers(self) -> None:
+        """Board replay must see XNU's generated mach_ldebug.h, without fake headers."""
+        import hashlib
+        import tempfile
+        import threading
+
+        tree = ast.parse(BUILD_DRIVERS_PY.read_text(encoding="utf-8"))
+        fn = next(n for n in tree.body if isinstance(n, ast.FunctionDef)
+                  and n.name == "compile_record")
+
+        def include_dirs(command):
+            found = []
+            index = 0
+            while index < len(command):
+                argument = command[index]
+                if argument == "-I":
+                    found.append(command[index + 1])
+                    index += 2
+                elif argument.startswith("-I"):
+                    found.append(argument[2:])
+                    index += 1
+                else:
+                    index += 1
+            return found
+
+        with tempfile.TemporaryDirectory(dir=RELEASE_ROOT / "work") as tmp:
+            root = Path(tmp) / "tree"
+            obj_root = root / "build/xnu/ios-obj/DEVELOPMENT_ARM64_BCM2837"
+            generated_dir = obj_root / "osfmk/DEVELOPMENT"
+            generated_dir.mkdir(parents=True)
+            (generated_dir / "mach_ldebug.h").write_text("#define MACH_LDEBUG 0\n", encoding="utf-8")
+            cwd = obj_root / "iokit/DEVELOPMENT"
+            cwd.mkdir(parents=True)
+            original = root / "original.cpp"
+            replacement = root / "board-driver.cpp"
+            original.write_text("// original XNU source fixture\n", encoding="utf-8")
+            replacement.write_text("// board source fixture\n", encoding="utf-8")
+            output = root / "build/board-driver.o"
+            output.parent.mkdir(parents=True, exist_ok=True)
+            export_dir = root / "build/xnu/ios-obj/EXPORT_HDRS/osfmk"
+
+            def replay(generated_include_form=None):
+                commands = []
+                stats = {"compiled": 0, "cached": 0}
+                ns = dict(
+                    Path=Path,
+                    ROOT=root,
+                    obj_root=obj_root,
+                    KITS=root / "kits/opd2515",
+                    hashlib=hashlib,
+                    subprocess=subprocess,
+                    sys=sys,
+                    _COMPILE_LOCK=threading.Lock(),
+                    _COMPILE_STATS=stats,
+                    _object_is_fresh=mock.Mock(return_value=False),
+                    run=lambda cmd, **kw: commands.append((list(cmd), kw)) or b"",
+                )
+                exec(compile(ast.Module(body=[fn], type_ignores=[]),
+                             str(BUILD_DRIVERS_PY), "exec"), ns)
+                arguments = [
+                    "clang", "-arch", "arm64e", "-I", ".", "-I", str(export_dir),
+                    "-D", "MACH", "-MF", "old.d", "-MT", "old.o", "-MJ", "old.json",
+                    "-c", str(original), "-o", "old.o",
+                ]
+                if generated_include_form == "separate":
+                    arguments[5:5] = ["-I", str(generated_dir)]
+                elif generated_include_form == "joined":
+                    arguments[5:5] = [f"-I{generated_dir}"]
+                elif generated_include_form is not None:
+                    raise ValueError(generated_include_form)
+                record = {
+                    "arguments": arguments,
+                    "file": str(original),
+                    "directory": str(cwd),
+                }
+                ns["compile_record"](record, replacement, output, extra=("-DBOARD_REPLAY=1",))
+                self.assertEqual(len(commands), 1)
+                self.assertEqual(stats, {"compiled": 1, "cached": 0})
+                return commands[0]
+
+            cmd, kwargs = replay()
+            includes = include_dirs(cmd)
+            self.assertIn(str(generated_dir), includes,
+                          "Real XNU generated-header directory missing from replay command")
+            self.assertEqual(includes.count(str(generated_dir)), 1)
+            self.assertIn(str(root / ".cache/xnu-work/osfmk"), includes)
+            self.assertIn(str(export_dir), includes)
+            self.assertIn(".", includes)
+            for preserved in ("-arch", "arm64e", "-D", "MACH", "-c", "-DBOARD_REPLAY=1"):
+                self.assertIn(preserved, cmd)
+            self.assertIn(str(replacement), cmd)
+            self.assertNotIn(str(original), cmd)
+            output_index = cmd.index("-o")
+            self.assertEqual(cmd[output_index + 1], str(output))
+            self.assertIn("-MMD", cmd)
+            self.assertEqual(cmd[cmd.index("-MF") + 1], str(output) + ".d")
+            self.assertNotIn("-MT", cmd)
+            self.assertNotIn("-MJ", cmd)
+            self.assertNotIn("old.d", cmd)
+            self.assertNotIn("old.json", cmd)
+            self.assertEqual(kwargs, {"cwd": str(cwd), "stderr": subprocess.STDOUT})
+
+            for form in ("separate", "joined"):
+                with self.subTest(existing_include=form):
+                    duplicate_cmd, _ = replay(form)
+                    duplicate_dirs = include_dirs(duplicate_cmd)
+                    self.assertEqual(duplicate_dirs.count(str(generated_dir)), 1,
+                                     "Existing generated-header include must not be duplicated")
+
     def test_build_identity_without_release_tags(self) -> None:
         import ast
         import hashlib
