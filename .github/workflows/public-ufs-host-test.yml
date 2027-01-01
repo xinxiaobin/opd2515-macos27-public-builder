@@ -30,9 +30,18 @@ jobs:
           fetch-depth: 1
           persist-credentials: false
 
-      - name: Run UFS completion regression with failure snapshot
+      - name: Repeat UFS completion regression with failure snapshot
         shell: bash
         run: |
           set -euo pipefail
-          python3 -m unittest -v \
-            tests.test_ufs_driver_sim.UfsDriverSimTests.test_a_call_waits_for_all_its_commands
+          for iteration in {1..10}; do
+            echo "UFS wait iteration ${iteration}/10"
+            python3 -m unittest -v \
+              tests.test_ufs_driver_sim.UfsDriverSimTests.test_a_call_waits_for_all_its_commands
+          done
+
+      - name: Run complete UFS driver host suite
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 -m unittest -v tests.test_ufs_driver_sim.UfsDriverSimTests
