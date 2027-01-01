@@ -38,8 +38,8 @@ opd2515_ws_threads(int targetPid)
         return;
     }
 
-    thread_t threads[96];
-    _Static_assert(sizeof(threads) < 4096, "thread capture must fit the kernel stack budget");
+    thread_t threadRefs[96];
+    _Static_assert(sizeof(threadRefs) < 4096, "thread capture must fit the kernel stack budget");
     uint32_t active = 0;
     uint32_t total = 0;
     uint32_t count = 0;
@@ -53,7 +53,7 @@ opd2515_ws_threads(int targetPid)
                 break;
             }
             thread_reference(thread);
-            threads[count++] = thread;
+            threadRefs[count++] = thread;
         }
     }
     task_unlock(task);
@@ -63,7 +63,7 @@ opd2515_ws_threads(int targetPid)
                          targetPid, procName, active, total, count, 96u);
     uint32_t errors = 0;
     for (uint32_t i = 0; i < count; ++i) {
-        thread_t thread = threads[i];
+        thread_t thread = threadRefs[i];
         const uint64_t tid = thread_tid(thread);
         thread_extended_info_data_t info = {0};
         mach_msg_type_number_t infoCount = THREAD_EXTENDED_INFO_COUNT;

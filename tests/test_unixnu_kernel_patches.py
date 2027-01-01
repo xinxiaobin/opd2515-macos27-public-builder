@@ -960,12 +960,7 @@ class UniXnuKernelPatchTests(unittest.TestCase):
             self.assertIn("IOReturn getProtectionOptions(uint64_t *options) override {", nld_text)
 
     def test_ws_thread_walk_uses_c_translation_unit(self) -> None:
-        """Mach-private task layouts must never be parsed as IOKit C++.
-
-        XNU's MACH_KERNEL_PRIVATE headers intentionally use C-only constructs
-        (anonymous structs, C99 static array parameters and `new` identifiers).
-        Keep the IOKit command worker in C++ and replay the read-only walk as C.
-        """
+        """Replay the read-only Mach-private walk with native BSD C headers."""
         package = BOARD_DIR / "package"
         cpp = (package / "Opd2515CrashDump.cpp").read_text(encoding="utf-8")
         c_path = package / "Opd2515CrashDumpThreads.c"
@@ -987,20 +982,24 @@ class UniXnuKernelPatchTests(unittest.TestCase):
             "#include <kern/task.h>", "#include <kern/thread.h>",
             "#include <mach/thread_info.h>", "#include <sys/proc.h>",
             "opd2515_ws_threads(int targetPid)",
-            "thread_t threads[96];", "thread_reference(thread);",
+            "thread_t threadRefs[96];", "thread_reference(thread);",
             "thread_deallocate(thread);", "task_lock(task);", "task_unlock(task);",
             "proc_rele(p);", "thread_info(thread, THREAD_EXTENDED_INFO,",
-            "_Static_assert(sizeof(threads) < 4096,",
+            "_Static_assert(sizeof(threadRefs) < 4096,",
         ):
             self.assertIn(needle, c)
         self.assertNotIn("thread_get_state", c)
 
         self.assertIn("crash_dump_threads_src = KITS / 'Opd2515CrashDumpThreads.c'", builder)
         self.assertIn(
-            "(compile_c, crash_dump_threads_src, BOARD_OUT / 'Opd2515CrashDumpThreads.o',",
+            "(compile_bsd_c, crash_dump_threads_src, BOARD_OUT / 'Opd2515CrashDumpThreads.o',",
             builder,
-            "Thread walk must replay the real XNU C record, not the C++ record",
+            "Thread walk must replay the BSD C record, without Mach libsa headers",
         )
+        self.assertNotIn("(compile_c, crash_dump_threads_src,", builder)
+        task_start = builder.index("(compile_bsd_c, crash_dump_threads_src,")
+        task_end = builder.index("\n    (compile_cpp, dpu_probe_src,", task_start)
+        self.assertNotIn("libsa", builder[task_start:task_end])
         self.assertIn("BOARD_OUT / 'Opd2515CrashDumpThreads.o',", builder)
         self.assertNotIn("(compile_cpp, crash_dump_threads_src,", builder)
 
