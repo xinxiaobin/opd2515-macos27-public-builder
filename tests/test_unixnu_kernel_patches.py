@@ -999,6 +999,8 @@ class UniXnuKernelPatchTests(unittest.TestCase):
         self.assertNotIn("(compile_c, crash_dump_threads_src,", builder)
         task_start = builder.index("(compile_bsd_c, crash_dump_threads_src,")
         task_end = builder.index("\n    (compile_cpp, dpu_probe_src,", task_start)
+        for flag in ("'-DMACH_KERNEL_PRIVATE'", "'-DMACH_KERNEL'"):
+            self.assertIn(flag, builder[task_start:task_end])
         self.assertNotIn("libsa", builder[task_start:task_end])
         self.assertIn("BOARD_OUT / 'Opd2515CrashDumpThreads.o',", builder)
         self.assertNotIn("(compile_cpp, crash_dump_threads_src,", builder)

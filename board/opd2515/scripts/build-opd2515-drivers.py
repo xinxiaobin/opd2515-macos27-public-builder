@@ -2448,7 +2448,7 @@ board_tasks = [
     (compile_cpp, crash_dump_src, BOARD_OUT / 'Opd2515CrashDump.o',
          ('-I', str(ROOT / '.cache/xnu-work/osfmk/libsa'), '-mgeneral-regs-only'), True),
     (compile_bsd_c, crash_dump_threads_src, BOARD_OUT / 'Opd2515CrashDumpThreads.o',
-         ('-mgeneral-regs-only',), True),
+         ('-DMACH_KERNEL_PRIVATE', '-DMACH_KERNEL', '-mgeneral-regs-only'), True),
     (compile_cpp, dpu_probe_src, BOARD_OUT / 'Opd2515DpuProbe.o', ('-I', str(BOARD_OUT), '-mgeneral-regs-only'), True),
     (compile_cpp, hw_survey_src, BOARD_OUT / 'Opd2515HwSurvey.o', ('-mgeneral-regs-only',), True),
     (compile_cpp, buttons_src, BOARD_OUT / 'Opd2515Buttons.o', ('-mgeneral-regs-only',), True),
