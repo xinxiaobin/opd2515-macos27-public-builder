@@ -4,7 +4,8 @@ name: Secure Public Build (macOS Boot Image)
 # - Manual `workflow_dispatch` ONLY; no push, PR, or pull_request_target trigger.
 # - Requires this source repository to be PUBLIC and the output repository PRIVATE.
 # - OPD2515_PRIVATE_REPO_TOKEN must grant Contents read/write on exactly one
-#   private repository. The guard rejects a token that can also write this source.
+#   private repository. The guard checks the token-selected repository list rather
+#   than the source repository's owner-level `.permissions.push` metadata.
 # - The private token is exposed only to the firmware-download and private-upload
 #   steps, never to checkout, setup, third-party dependencies, or compiler steps.
 # - No firmware, boot image, or other binary is uploaded as a public artifact.
@@ -92,9 +93,13 @@ jobs:
             echo "ERROR: Private output repository and least-privilege token are required." >&2
             exit 1
           fi
-          SOURCE_PUSH="$(GH_TOKEN="${PRIVATE_TOKEN}" gh api "repos/${REPO_SLUG}" --jq '.permissions.push // false')"
-          if [[ "${SOURCE_PUSH}" == "true" ]]; then
-            echo "ERROR: Token is too broad: it can also write the public source repository." >&2
+          # A public repository's permissions can describe the owner's rights,
+          # not the repositories selected for this fine-grained token.
+          TOKEN_REPOSITORIES="$(GH_TOKEN="${PRIVATE_TOKEN}" gh api user/repos --paginate --method GET \
+            -f per_page=100 -f affiliation=owner,collaborator,organization_member \
+            --jq '.[].full_name' | LC_ALL=C sort -u)"
+          if [[ "${TOKEN_REPOSITORIES}" != "${PRIVATE_REPOSITORY}" ]]; then
+            echo "ERROR: Token must select exactly the private output repository; broad or missing access detected." >&2
             exit 1
           fi
           TARGET_PRIVATE="$(GH_TOKEN="${PRIVATE_TOKEN}" gh api "repos/${PRIVATE_REPOSITORY}" --jq '.private')"
