@@ -1,0 +1,118 @@
+name: Public Kernel Bootstrap Diagnostic
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: public-kernel-bootstrap-diagnostic-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  kernel-bootstrap:
+    name: Reproduce clean-tree kernel bootstrap
+    runs-on: macos-26
+    timeout-minutes: 90
+    steps:
+      - name: Enforce public manual-only diagnostic
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVENT_PRIVATE: ${{ github.event.repository.private }}
+          EVENT_NAME: ${{ github.event_name }}
+          REPO_SLUG: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          test "${EVENT_NAME}" = "workflow_dispatch"
+          test "${EVENT_PRIVATE}" = "false"
+          test "$(gh api "repos/${REPO_SLUG}" --jq '.private')" = "false"
+
+      - name: Checkout public source
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+          persist-credentials: false
+
+      - name: Install public build tools
+        env:
+          HOMEBREW_NO_AUTO_UPDATE: 1
+          HOMEBREW_NO_INSTALL_CLEANUP: 1
+        run: |
+          set -euo pipefail
+          brew install llvm lld cmake ninja unifdef bison
+          echo "$(brew --prefix unifdef)/bin" >> "$GITHUB_PATH"
+          echo "$(brew --prefix bison)/bin" >> "$GITHUB_PATH"
+
+      - name: Fetch pinned public sources
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          bash scripts/setup_build.sh
+          (cd work/UniXNU && ./unixnu defconfig opd2515_macos_defconfig && ./unixnu fetch && ./unixnu status)
+
+      - name: Build only the kernel and capture bootstrap evidence
+        id: kernel
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          UNIXNU_DEVICE: ${{ github.workspace }}/board/opd2515
+        run: |
+          set -uo pipefail
+          cd work/UniXNU
+          unset SDKROOT
+          export LC_ALL=C
+          ./unixnu kernel --skip-prelink
+          result=$?
+          echo "result=${result}" >> "$GITHUB_OUTPUT"
+          echo "Kernel command exit code: ${result}"
+          exit 0
+
+      - name: Collect text-only build diagnostics
+        if: always() && steps.kernel.outcome != 'skipped'
+        run: |
+          set -euo pipefail
+          cd work/UniXNU
+          mkdir -p "${GITHUB_WORKSPACE}/diagnostics"
+          log_dir="out/opd2515/macos-27.3-26C5035r/opd2515_macos/logs"
+          if [[ -d "${log_dir}" ]]; then
+            cp "${log_dir}"/*.log "${GITHUB_WORKSPACE}/diagnostics/" 2>/dev/null || true
+          fi
+          {
+            echo "Source revision: $(git rev-parse HEAD)"
+            echo "Generated header and configuration files:"
+            find build/xnu/ios-obj \
+              \( -name 'mach_ldebug.h' -o -name 'meta_features.h' -o -name 'link.filelist' \) \
+              -type f -print 2>/dev/null || true
+            echo "Relevant generated files:"
+            for path in \
+              build/xnu/ios-obj/DEVELOPMENT_ARM64_BCM2837/osfmk/DEVELOPMENT/startup.o.json \
+              build/xnu/ios-obj/DEVELOPMENT_ARM64_BCM2837/osfmk/EXPORT_HDRS/osfmk/mach_ldebug.h \
+              build/xnu/ios-obj/DEVELOPMENT_ARM64_BCM2837/osfmk/EXPORT_HDRS/osfmk/kern/clock.h; do
+              if [[ -f "${path}" ]]; then
+                printf 'PRESENT %s bytes %s\n' "$(wc -c < "${path}")" "${path}"
+              else
+                printf 'MISSING %s\n' "${path}"
+              fi
+            done
+          } > "${GITHUB_WORKSPACE}/diagnostics/header-report.txt"
+          cat "${GITHUB_WORKSPACE}/diagnostics/header-report.txt"
+
+      - name: Publish public text logs without binaries
+        if: always() && steps.kernel.outcome != 'skipped'
+        uses: actions/upload-artifact@v4
+        with:
+          name: public-kernel-bootstrap-${{ github.run_id }}
+          path: |
+            diagnostics/*.log
+            diagnostics/header-report.txt
+          if-no-files-found: error
+          retention-days: 7
+
+      - name: Report the kernel result
+        if: always() && steps.kernel.outcome != 'skipped'
+        env:
+          KERNEL_RESULT: ${{ steps.kernel.outputs.result }}
+        run: |
+          set -euo pipefail
+          test "${KERNEL_RESULT:-1}" = "0"
