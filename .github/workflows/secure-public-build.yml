@@ -98,6 +98,17 @@ jobs:
           TOKEN_REPOSITORIES="$(GH_TOKEN="${PRIVATE_TOKEN}" gh api user/repos --paginate --method GET \
             -f per_page=100 -f affiliation=owner,collaborator,organization_member \
             --jq '.[].full_name' | LC_ALL=C sort -u)"
+          TOKEN_REPO_COUNT=0
+          TOKEN_TARGET_LISTED=false
+          TOKEN_SOURCE_LISTED=false
+          while IFS= read -r repo; do
+            [[ -n "${repo}" ]] || continue
+            TOKEN_REPO_COUNT=$((TOKEN_REPO_COUNT + 1))
+            [[ "${repo}" == "${PRIVATE_REPOSITORY}" ]] && TOKEN_TARGET_LISTED=true
+            [[ "${repo}" == "${REPO_SLUG}" ]] && TOKEN_SOURCE_LISTED=true
+          done <<< "${TOKEN_REPOSITORIES}"
+          printf 'Token repository check: count=%s target_listed=%s source_listed=%s\n' \
+            "${TOKEN_REPO_COUNT}" "${TOKEN_TARGET_LISTED}" "${TOKEN_SOURCE_LISTED}"
           if [[ "${TOKEN_REPOSITORIES}" != "${PRIVATE_REPOSITORY}" ]]; then
             echo "ERROR: Token must select exactly the private output repository; broad or missing access detected." >&2
             exit 1
