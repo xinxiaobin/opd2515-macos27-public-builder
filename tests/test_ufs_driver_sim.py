@@ -174,12 +174,13 @@ class UfsDriverSimTests(unittest.TestCase):
             self.run_sim("errors", f"opd_ufs_write_pipe={depth}")
 
     def test_a_call_waits_for_all_its_commands(self) -> None:
-        self.run_sim("waits_for_all")
-
-        self.run_sim("waits_for_all_write")
+        # Isolate the request pipeline from the asynchronous coherence proof;
+        # that proof and its own commands have dedicated scenarios below.
+        self.run_sim("waits_for_all", "opd-ufs-coh=0")
+        self.run_sim("waits_for_all_write", "opd-ufs-coh=0")
 
     def test_wait_probe_rejects_controlled_early_return(self) -> None:
-        stderr = self.run_sim("waits_for_all_early_return")
+        stderr = self.run_sim("waits_for_all_early_return", "opd-ufs-coh=0")
         self.assertIn(": !early:", stderr)
 
     def test_memory_of_a_request_is_let_go(self) -> None:
