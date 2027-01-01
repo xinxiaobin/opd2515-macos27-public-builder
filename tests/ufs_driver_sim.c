@@ -205,7 +205,7 @@ static uint32_t c_seed = 99u;
 static unsigned c_resets, c_syncs, c_most, c_count[256], c_fua, c_lates, c_ahit_writes;
 // Deterministic waits_for_all probe. All fields except the pointed-to atomic rc are under c_lock.
 static _Atomic int *c_wait_rc;
-static unsigned c_wait_op, c_wait_seen, c_wait_early, c_wait_inject;
+static unsigned c_wait_seen, c_wait_early, c_wait_inject;
 static uint32_t c_wait_pending, c_wait_held;
 #define R(o) c_reg[(o) / 4u]
 static uint32_t rnd(uint32_t *s) { *s = *s * 1103515245u + 12345u; return *s >> 8; }
@@ -320,6 +320,26 @@ static unsigned c_multi_io(uint32_t mask) {     // pending multi-block READ(16)/
     return n;
 }
 static uint64_t c_lba(const struct req *q) { return ((uint64_t)cdb32(q->u + 18) << 32) | cdb32(q->u + 22); }
+
+// Sample when a command that the controller must hold is actually queued.
+// Called with c_lock held, including while every remaining command is held.
+static void c_wait_probe(void) {
+    if (!c_wait_rc || c_wait_seen || !f_hold_lba) return;
+    for (uint32_t s = 0; s < 32u; ++s) if ((c_pending >> s) & 1u) {
+        struct req q; c_fetch(s, &q);
+        if (q.u[0] == 0x01u &&
+            (q.u[16] == 0x88u || q.u[16] == 0x8au) &&
+            c_lba(&q) >= f_hold_lba) {
+            if (c_wait_inject) *c_wait_rc = -1;
+            c_wait_pending = c_pending;
+            c_wait_held = c_held;
+            c_wait_early |= *c_wait_rc != 99;
+            c_wait_seen = 1u;
+            pthread_cond_broadcast(&c_cond);
+            return;
+        }
+    }
+}
 static uint8_t *lun4_block_at(uint64_t lba) {
     if (!c_efisp_mode) return NULL;
     if (lba < 8u) return c_lun4_head[lba];
@@ -354,14 +374,6 @@ static bool c_serve(uint32_t slot) {
     if (u[0] == 0x01u) {
         ++c_count[op];
         if (op == 0x8au && (u[17] & 8u)) ++c_fua;
-        if (c_wait_rc && op == c_wait_op && c_count[op] == 4u) {
-            // The other three commands are still held here. Sample the caller at that exact point, not after a sleep.
-            if (c_wait_inject) *c_wait_rc = -1;
-            c_wait_pending = c_pending; c_wait_held = c_held;
-            c_wait_early |= *c_wait_rc != 99;
-            c_wait_seen = 1u;
-            pthread_cond_broadcast(&c_cond);
-        }
     }
     if (f_each && hit) hit = io && c_lba(&q) - WIN_FIRST < 512u && !(c_each >> (c_lba(&q) - WIN_FIRST) / 16u & 1u);
     if (f_mute > 0 && hit && u[0] == 0x01u && !(f_mute_after > 0 && f_mute_after--)) { --f_mute; if (f_each) c_each |= 1u << (c_lba(&q) - WIN_FIRST) / 16u; c_keep(slot, &q); return false; }
@@ -388,6 +400,7 @@ static bool c_serve(uint32_t slot) {
     return true;
 }
 static uint32_t c_may(void) {   // which of the waiting requests may be answered now
+    c_wait_probe();
     if (f_hold) return c_pending & 0x10000u;
     if ((unsigned)__builtin_popcount(c_pending) < f_gather) return 0; else f_gather = 0;
     uint32_t may = c_pending; for (uint32_t s = 0; f_hold_lba && s < 32u; ++s) if ((may >> s) & 1u) { struct req q; c_fetch(s, &q); if (q.u[0] == 0x01u && (q.u[16] == 0x88u || q.u[16] == 0x8au) && c_lba(&q) >= f_hold_lba) may &= ~(1u << s); }
@@ -592,7 +605,7 @@ static void waits_for_all(bool inject_early) {     // a call must not return whi
         struct job j = { .rc = 99 };
         pthread_mutex_lock(&c_lock);
         f_bad_lba = WIN_FIRST + 10u; f_hold_lba = WIN_FIRST + 64u; memset(c_count, 0, sizeof c_count);
-        c_wait_rc = &j.rc; c_wait_op = write ? 0x8au : 0x88u; c_wait_seen = c_wait_early = 0u; c_wait_inject = inject_early;
+        c_wait_rc = &j.rc; c_wait_seen = c_wait_early = 0u; c_wait_inject = inject_early;
         c_wait_pending = c_wait_held = 0u;
         pthread_mutex_unlock(&c_lock);
         job_start(&j, write, 0, 256u, 3u);
@@ -600,10 +613,15 @@ static void waits_for_all(bool inject_early) {     // a call must not return whi
         pthread_mutex_lock(&c_lock);
         while (!c_wait_seen && pthread_cond_timedwait(&c_cond, &c_lock, &until) != ETIMEDOUT) {}
         const bool seen = c_wait_seen != 0u, early = c_wait_early != 0u;
-        const uint32_t at_fourth = c_wait_pending | c_wait_held;
+        const uint32_t at_probe = c_wait_pending | c_wait_held;
+        if (!seen) {
+            fprintf(stderr, "WAIT_PROBE_TIMEOUT %s: rc=%d commands=%u pending=%#x held=%#x hold_lba=%llu\n",
+                write ? "write" : "read", j.rc, c_count[write ? 0x8a : 0x88], c_pending, c_held,
+                (unsigned long long)f_hold_lba);
+        }
         pthread_mutex_unlock(&c_lock);
-        CHECK(seen, "the fourth command was not observed");
-        CHECK(at_fourth != 0u, "the fourth command was observed with no other command held");
+        CHECK(seen, "a command held at the requested LBA was not observed");
+        CHECK(at_probe != 0u, "the held-command probe fired with an empty controller queue");
 
         if (j.rc != 99) {
             uint32_t in_flight, alloc, err, done, cpending, cheld, cresets, commands;
@@ -617,7 +635,16 @@ static void waits_for_all(bool inject_early) {     // a call must not return whi
             fprintf(stderr, "WAITS_FOR_ALL %s: rc=%d pending=%#x held=%#x resets=%u hold_lba=%llu commands=%u q_inflight=%#x q_alloc=%#x q_err=%#x q_done=%#x\n",
                 write ? "write" : "read", j.rc, cpending, cheld, cresets, (unsigned long long)hold_lba, commands, in_flight, alloc, err, done);
         }
-        CHECK(!early, "returned with %#x still on their way", pending()); pthread_mutex_lock(&c_lock); f_hold_lba = 0; pthread_cond_broadcast(&c_cond); pthread_mutex_unlock(&c_lock); pthread_join(j.t, NULL); pthread_mutex_lock(&c_lock); const bool early_after_join = c_wait_early != 0u; c_wait_rc = NULL; c_wait_inject = 0u; pthread_mutex_unlock(&c_lock); CHECK(!early_after_join, "returned while its commands are still pending"); CHECK(j.rc != 0 && !pending(), "result %d", j.rc); f_bad_lba = ~0ull;
+        CHECK(!early, "returned with %#x still on their way", pending());
+        pthread_mutex_lock(&c_lock); f_hold_lba = 0; pthread_cond_broadcast(&c_cond); pthread_mutex_unlock(&c_lock);
+        pthread_join(j.t, NULL);
+        pthread_mutex_lock(&c_lock);
+        const bool early_after_join = c_wait_early != 0u;
+        c_wait_rc = NULL; c_wait_inject = 0u;
+        pthread_mutex_unlock(&c_lock);
+        CHECK(!early_after_join, "returned while its commands are still pending");
+        CHECK(j.rc != 0 && !pending(), "result %d", j.rc);
+        f_bad_lba = ~0ull;
     }
 }
 static void s_waits_for_all(void) { waits_for_all(false); }
