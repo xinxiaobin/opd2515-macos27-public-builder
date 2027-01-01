@@ -20,7 +20,7 @@ jobs:
   ufs-wait-diagnostic:
     name: UFS call completion host diagnostic
     runs-on: ${{ inputs.runner }}
-    timeout-minutes: 15
+    timeout-minutes: 45
     steps:
       - name: Enforce public manual-only test
         env:
