@@ -354,7 +354,7 @@ static bool c_serve(uint32_t slot) {
     if (u[0] == 0x01u) {
         ++c_count[op];
         if (op == 0x8au && (u[17] & 8u)) ++c_fua;
-        if (c_wait_rc && op == c_wait_op && c_count[op] == 5u) {
+        if (c_wait_rc && op == c_wait_op && c_count[op] == 4u) {
             // The other three commands are still held here. Sample the caller at that exact point, not after a sleep.
             if (c_wait_inject) *c_wait_rc = -1;
             c_wait_pending = c_pending; c_wait_held = c_held;
@@ -600,10 +600,10 @@ static void waits_for_all(bool inject_early) {     // a call must not return whi
         pthread_mutex_lock(&c_lock);
         while (!c_wait_seen && pthread_cond_timedwait(&c_cond, &c_lock, &until) != ETIMEDOUT) {}
         const bool seen = c_wait_seen != 0u, early = c_wait_early != 0u;
-        const uint32_t at_fifth = c_wait_pending | c_wait_held;
+        const uint32_t at_fourth = c_wait_pending | c_wait_held;
         pthread_mutex_unlock(&c_lock);
-        CHECK(seen, "the fifth command was not observed");
-        CHECK(at_fifth != 0u, "the fifth command was observed with no other command held");
+        CHECK(seen, "the fourth command was not observed");
+        CHECK(at_fourth != 0u, "the fourth command was observed with no other command held");
 
         if (j.rc != 99) {
             uint32_t in_flight, alloc, err, done, cpending, cheld, cresets, commands;
