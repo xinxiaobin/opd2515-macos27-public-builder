@@ -986,22 +986,35 @@ class UniXnuKernelPatchTests(unittest.TestCase):
         self.assertNotIn("static_cast", c)
         self.assertNotIn("#include <sys/proc.h>", c)
         self.assertIn('#include "Opd2515CrashDumpProc.h"', c)
+        alloc_call = "kalloc_type(thread_t, OPD2515_WS_THREAD_CAP, Z_WAITOK)"
+        free_call = "kfree_type(thread_t, OPD2515_WS_THREAD_CAP, threadRefs);"
         for needle in (
-            "#include <kern/task.h>", "#include <kern/thread.h>",
+            "#include <kern/kalloc.h>", "#include <kern/task.h>", "#include <kern/thread.h>",
             "#include <mach/thread_info.h>", "opd2515_ws_threads(int targetPid)",
-            "thread_t threadRefs[96];", "thread_reference(thread);",
-            "thread_deallocate(thread);", "task_lock(task);", "task_unlock(task);",
+            "#define OPD2515_WS_THREAD_CAP 96u", alloc_call, free_call,
+            "thread_reference(thread);", "thread_deallocate(thread);",
+            "task_lock(task);", "task_unlock(task);",
             "void *p = opd2515_ws_proc_find(targetPid);",
             "opd2515_ws_proc_name(targetPid, procName, sizeof(procName));",
             "task_t task = (task_t)opd2515_ws_proc_task(p);",
             "opd2515_ws_proc_rele(p);", "thread_info(thread, THREAD_EXTENDED_INFO,",
-            "_Static_assert(sizeof(threadRefs) < 4096,",
-            "targetPid, procName, active, total, count, 96u",
+            "count >= OPD2515_WS_THREAD_CAP",
+            "targetPid, procName, active, total, count, OPD2515_WS_THREAD_CAP",
         ):
             self.assertIn(needle, c)
+        self.assertNotRegex(c, r"thread_t\s+threadRefs\s*\[")
+        self.assertNotIn("kalloc_data", c, "Pointer arrays must not use the data-only kalloc heap")
+        self.assertNotIn("kfree_data", c, "Pointer arrays must use their matching typed free")
+        allocation = c.index(alloc_call)
+        lock = c.index("task_lock(task);")
+        self.assertLess(allocation, lock, "A waiting allocation must not run under task_lock")
+        failure_path = c[allocation:lock]
+        self.assertIn("if (!threadRefs) {", failure_path)
+        self.assertIn("opd2515_ws_proc_rele(p);", failure_path)
+        self.assertLess(c.rindex("thread_deallocate(thread);"), c.index(free_call))
         self.assertNotIn("thread_get_state", c)
         self.assertNotRegex(c, r"(?<![A-Za-z0-9_])proc_(?:find|name|task|rele)\s*\(")
-        capture = c[c.index("task_lock(task);"):]
+        capture = c[lock:]
         self.assertLess(capture.index("thread_reference(thread);"), capture.index("task_unlock(task);"))
         self.assertLess(capture.index("task_unlock(task);"), capture.index("opd2515_ws_proc_rele(p);"))
 

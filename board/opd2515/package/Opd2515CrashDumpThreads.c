@@ -5,6 +5,7 @@
 // the IOKit C++ translation unit: C99 array parameters, anonymous structs and
 // identifiers such as `new` are deliberately valid in the native C headers.
 #include <stdint.h>
+#include <kern/kalloc.h>
 #include <kern/task.h>
 #include <kern/thread.h>
 #include <mach/thread_info.h>
@@ -13,6 +14,8 @@
 extern void sm8845_usbcon_printf(const char *fmt, ...) __printflike(1, 2);
 extern kern_return_t thread_info(thread_t thread, thread_flavor_t flavor,
                                  thread_info_t info, mach_msg_type_number_t *count);
+
+#define OPD2515_WS_THREAD_CAP 96u
 
 // Read-only thread state only. This query must not briefly stop
 // the target thread. References are taken under task_lock, then released after
@@ -38,8 +41,12 @@ opd2515_ws_threads(int targetPid)
         return;
     }
 
-    thread_t threadRefs[96];
-    _Static_assert(sizeof(threadRefs) < 4096, "thread capture must fit the kernel stack budget");
+    thread_t *threadRefs = kalloc_type(thread_t, OPD2515_WS_THREAD_CAP, Z_WAITOK);
+    if (!threadRefs) {
+        opd2515_ws_proc_rele(p);
+        sm8845_usbcon_printf("\r\n[ws] threads: pid %d allocation failed\r\n", targetPid);
+        return;
+    }
     uint32_t active = 0;
     uint32_t total = 0;
     uint32_t count = 0;
@@ -49,7 +56,7 @@ opd2515_ws_threads(int targetPid)
         total = task->thread_count > 0 ? (uint32_t)task->thread_count : 0u;
         thread_t thread = (thread_t)0;
         queue_iterate(&task->threads, thread, thread_t, task_threads) {
-            if (count >= 96u) {
+            if (count >= OPD2515_WS_THREAD_CAP) {
                 break;
             }
             thread_reference(thread);
@@ -60,7 +67,7 @@ opd2515_ws_threads(int targetPid)
     opd2515_ws_proc_rele(p);
 
     sm8845_usbcon_printf("\r\n[ws] threads: pid=%d name=%s active=%u total=%u shown=%u cap=%u\r\n",
-                         targetPid, procName, active, total, count, 96u);
+                         targetPid, procName, active, total, count, OPD2515_WS_THREAD_CAP);
     uint32_t errors = 0;
     for (uint32_t i = 0; i < count; ++i) {
         thread_t thread = threadRefs[i];
@@ -88,5 +95,6 @@ opd2515_ws_threads(int targetPid)
         }
         thread_deallocate(thread);
     }
+    kfree_type(thread_t, OPD2515_WS_THREAD_CAP, threadRefs);
     sm8845_usbcon_printf("[ws] threads: END shown=%u errors=%u\r\n", count, errors);
 }
