@@ -66,7 +66,13 @@ jobs:
           cd work/UniXNU
           unset SDKROOT
           export LC_ALL=C
-          ./unixnu kernel --skip-prelink 2>&1 | tee "${GITHUB_WORKSPACE}/diagnostics/kernel-command.log"
+          # The generated default local config binds an installation Data seed.
+          # A kernel-only diagnostic must not require that private runtime input.
+          cat > "${GITHUB_WORKSPACE}/diagnostics/kernel-only.local.toml" <<'EOF'
+          [build]
+          clang_bin = "/opt/homebrew/opt/llvm/bin"
+          EOF
+          ./unixnu kernel --config "${GITHUB_WORKSPACE}/diagnostics/kernel-only.local.toml" --skip-prelink 2>&1 | tee "${GITHUB_WORKSPACE}/diagnostics/kernel-command.log"
           result=$?
           echo "result=${result}" >> "$GITHUB_OUTPUT"
           echo "Kernel command exit code: ${result}"
@@ -78,37 +84,107 @@ jobs:
           KERNEL_RESULT: ${{ steps.kernel.outputs.result }}
         run: |
           set -euo pipefail
-          cd work/UniXNU
-          mkdir -p "${GITHUB_WORKSPACE}/diagnostics"
-          out_base="out/opd2515/macos-27.3-26C5035r/opd2515_macos"
-          log_dir="${out_base}/logs"
-          obj_dir="${out_base}/tree/build/xnu/ios-obj"
-          framework="${out_base}/tree/.cache/fakeroot/System/Library/Frameworks/Kernel.framework/Versions/A"
-          if [[ -d "${log_dir}" ]]; then
-            cp "${log_dir}"/*.log "${GITHUB_WORKSPACE}/diagnostics/" 2>/dev/null || true
-          fi
-          {
-            echo "Source revision: $(git rev-parse HEAD)"
-            echo "Kernel command result: ${KERNEL_RESULT:-unknown}"
-            echo "Generated header and configuration files:"
-            find "${obj_dir}" \
-              \( -name 'mach_ldebug.h' -o -name 'meta_features.h' -o -name 'link.filelist' \) \
-              -type f -print 2>/dev/null || true
-            echo "Relevant generated files:"
-            for path in \
-              "${obj_dir}/DEVELOPMENT_ARM64_BCM2837/osfmk/DEVELOPMENT/startup.o.json" \
-              "${obj_dir}/EXPORT_HDRS/osfmk/mach_ldebug.h" \
-              "${obj_dir}/DEVELOPMENT_ARM64_BCM2837/osfmk/EXPORT_HDRS/osfmk/mach_ldebug.h" \
-              "${framework}/Headers/kern/clock.h" \
-              "${framework}/PrivateHeaders/kern/clock.h"; do
-              if [[ -f "${path}" ]]; then
-                printf 'PRESENT %s bytes %s\n' "$(wc -c < "${path}")" "${path}"
-              else
-                printf 'MISSING %s\n' "${path}"
-              fi
-            done
-          } > "${GITHUB_WORKSPACE}/diagnostics/header-report.txt"
-          cat "${GITHUB_WORKSPACE}/diagnostics/header-report.txt"
+          cd "${GITHUB_WORKSPACE}"
+          python3 - <<'PY'
+          import hashlib
+          import json
+          import os
+          import re
+          import subprocess
+          from pathlib import Path
+
+          root = Path.cwd()
+          diagnostics = root / "diagnostics"
+          diagnostics.mkdir(exist_ok=True)
+          out_base = root / "work/UniXNU/out/opd2515/macos-27.3-26C5035r/opd2515_macos"
+          log_dir = out_base / "logs"
+          obj_dir = out_base / "tree/build/xnu/ios-obj"
+          obj_root = obj_dir / "DEVELOPMENT_ARM64_BCM2837"
+          framework = out_base / "tree/.cache/fakeroot/System/Library/Frameworks/Kernel.framework/Versions/A"
+          workspace = Path(os.environ.get("GITHUB_WORKSPACE", root)).resolve()
+
+          def sanitize(text):
+              text = text.replace(str(workspace), "<workspace>")
+              text = re.sub(r"/Users/[^/\s:]+", "<home>", text)
+              return text
+
+          if log_dir.is_dir():
+              for source in sorted(log_dir.glob("*.log")):
+                  (diagnostics / source.name).write_text(sanitize(source.read_text(errors="replace")))
+          for path in diagnostics.glob("*.log"):
+              path.write_text(sanitize(path.read_text(errors="replace")))
+
+          records = (
+              obj_root / "iokit/DEVELOPMENT/IOPlatformExpert.cpo.json",
+              obj_root / "osfmk/DEVELOPMENT/startup.o.json",
+          )
+          headers = sorted(path for name in ("mach_ldebug.h", "meta_features.h")
+                           for path in obj_dir.rglob(name) if path.is_file())
+          expected = (
+              *records,
+              obj_dir / "EXPORT_HDRS/osfmk/mach_ldebug.h",
+              obj_root / "osfmk/DEVELOPMENT/mach_ldebug.h",
+              obj_root / "osfmk/EXPORT_HDRS/osfmk/mach_ldebug.h",
+              framework / "Headers/kern/clock.h",
+              framework / "PrivateHeaders/kern/clock.h",
+          )
+          revision = subprocess.check_output(
+              ["git", "-C", str(root / "work/UniXNU"), "rev-parse", "HEAD"], text=True
+          ).strip()
+          lines = [
+              f"Source revision: {revision}",
+              f"Kernel command result: {os.environ.get('KERNEL_RESULT', 'unknown')}",
+              "Board replay stage: " + (
+                  "EVIDENCE_AVAILABLE: at least one board compile record exists"
+                  if any(path.is_file() for path in records) else
+                  "NOT_REACHED: both board compile records are absent; mach_ldebug.h root cause is not established"
+              ),
+              "Relevant generated files:",
+          ]
+          for path in expected:
+              if path.is_file():
+                  lines.append(f"PRESENT {path.stat().st_size} bytes {sanitize(str(path))}")
+              else:
+                  lines.append(f"MISSING {sanitize(str(path))}")
+          for path in headers:
+              data = path.read_bytes()
+              lines.extend((
+                  f"GENERATED_HEADER {sanitize(str(path))}",
+                  f"SIZE {len(data)} SHA256 {hashlib.sha256(data).hexdigest()}",
+                  "CONTENT_BEGIN",
+                  sanitize(data[:65536].decode(errors="replace")),
+                  "CONTENT_END" + (" (truncated at 65536 bytes)" if len(data) > 65536 else ""),
+              ))
+          makefile = obj_root / "osfmk/DEVELOPMENT/Makefile"
+          lines.append(f"MAKEFILE_SUMMARY {sanitize(str(makefile))}")
+          if makefile.is_file():
+              selected = [f"{number}: {line}" for number, line in enumerate(
+                  makefile.read_text(errors="replace").splitlines(), 1)
+                  if re.search(r"mach_ldebug|meta_features|INCDIR|EXPORT_HDRS|CPPFLAGS|CFLAGS", line)]
+              lines.extend(sanitize("\n".join(selected[:400])).splitlines())
+          else:
+              lines.append("MISSING")
+          (diagnostics / "header-report.txt").write_text("\n".join(lines) + "\n")
+
+          report = []
+          for record in records:
+              report.append(f"RECORD {sanitize(str(record))}")
+              if not record.is_file():
+                  report.append("MISSING")
+                  continue
+              try:
+                  payload = json.loads(record.read_text().strip().rstrip(","))
+              except (ValueError, OSError) as error:
+                  report.append(f"INVALID {error}")
+                  continue
+              report.append(f"directory: {sanitize(str(payload.get('directory', '')))}")
+              report.append(f"file: {sanitize(str(payload.get('file', '')))}")
+              report.append("arguments:")
+              report.extend(f"  {sanitize(str(argument))}" for argument in payload.get("arguments", []))
+          (diagnostics / "compile-record-report.txt").write_text("\n".join(report) + "\n")
+          PY
+          cat diagnostics/header-report.txt
+          cat diagnostics/compile-record-report.txt
 
       - name: Publish public text logs without binaries
         if: always() && steps.kernel.outcome != 'skipped'
@@ -117,7 +193,7 @@ jobs:
           name: public-kernel-bootstrap-${{ github.run_id }}
           path: |
             diagnostics/*.log
-            diagnostics/header-report.txt
+            diagnostics/*.txt
           if-no-files-found: error
           retention-days: 7
 

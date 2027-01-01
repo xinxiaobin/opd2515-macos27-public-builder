@@ -383,6 +383,84 @@ jobs:
           PY
           cat diagnostics/header-report.txt
 
+      - name: Collect complete board replay evidence
+        if: always() && steps.compile.outcome == 'failure'
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import hashlib
+          import json
+          import os
+          import re
+          from pathlib import Path
+
+          root = Path.cwd()
+          diagnostics = root / "diagnostics"
+          diagnostics.mkdir(exist_ok=True)
+          base = root / "work/UniXNU/out/opd2515/macos-27.3-26C5035r/opd2515_macos/tree/build/xnu/ios-obj"
+          obj_root = base / "DEVELOPMENT_ARM64_BCM2837"
+          workspace = Path(os.environ["GITHUB_WORKSPACE"]).resolve()
+
+          def sanitize(text):
+              return re.sub(r"/Users/[^/\s:]+", "<home>", text.replace(str(workspace), "<workspace>"))
+
+          for path in diagnostics.glob("*.log"):
+              path.write_text(sanitize(path.read_text(errors="replace")))
+
+          records = (
+              obj_root / "iokit/DEVELOPMENT/IOPlatformExpert.cpo.json",
+              obj_root / "osfmk/DEVELOPMENT/startup.o.json",
+          )
+          lines = [
+              "Board replay stage: " + (
+                  "EVIDENCE_AVAILABLE: at least one board compile record exists"
+                  if any(path.is_file() for path in records) else
+                  "NOT_REACHED: both board compile records are absent; mach_ldebug.h root cause is not established"
+              )
+          ]
+          for record in records:
+              lines.append(f"RECORD {sanitize(str(record))}")
+              if not record.is_file():
+                  lines.append("MISSING")
+                  continue
+              try:
+                  payload = json.loads(record.read_text().strip().rstrip(","))
+              except (ValueError, OSError) as error:
+                  lines.append(f"INVALID {error}")
+                  continue
+              lines.append(f"directory: {sanitize(str(payload.get('directory', '')))}")
+              lines.append(f"file: {sanitize(str(payload.get('file', '')))}")
+              lines.append("arguments:")
+              lines.extend(f"  {sanitize(str(argument))}" for argument in payload.get("arguments", []))
+          (diagnostics / "compile-record-report.txt").write_text("\n".join(lines) + "\n")
+
+          lines = []
+          for name in ("mach_ldebug.h", "meta_features.h"):
+              for path in sorted(base.rglob(name)):
+                  if not path.is_file():
+                      continue
+                  data = path.read_bytes()
+                  lines.extend((
+                      f"GENERATED_HEADER {sanitize(str(path))}",
+                      f"SIZE {len(data)} SHA256 {hashlib.sha256(data).hexdigest()}",
+                      "CONTENT_BEGIN",
+                      sanitize(data[:65536].decode(errors="replace")),
+                      "CONTENT_END" + (" (truncated at 65536 bytes)" if len(data) > 65536 else ""),
+                  ))
+          makefile = obj_root / "osfmk/DEVELOPMENT/Makefile"
+          lines.append(f"MAKEFILE_SUMMARY {sanitize(str(makefile))}")
+          if makefile.is_file():
+              selected = [f"{number}: {line}" for number, line in enumerate(
+                  makefile.read_text(errors="replace").splitlines(), 1)
+                  if re.search(r"mach_ldebug|meta_features|INCDIR|EXPORT_HDRS|CPPFLAGS|CFLAGS", line)]
+              lines.extend(sanitize("\n".join(selected[:400])).splitlines())
+          else:
+              lines.append("MISSING")
+          (diagnostics / "generated-content-report.txt").write_text("\n".join(lines) + "\n")
+          PY
+          cat diagnostics/compile-record-report.txt
+          cat diagnostics/generated-content-report.txt
+
       - name: Publish public text-only kernel failure diagnostics
         if: always() && steps.compile.outcome == 'failure'
         uses: actions/upload-artifact@v4
