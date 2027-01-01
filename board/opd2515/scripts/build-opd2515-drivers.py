@@ -2406,6 +2406,7 @@ gpu_probe_src = KITS / 'Opd2515GpuProbe.cpp'
 gpu_regs_hdr = KITS / 'Opd2515Gen8Regs.h'
 agx_accel_src = KITS / 'Opd2515AgxAccelerator.cpp'
 crash_dump_src = KITS / 'Opd2515CrashDump.cpp'
+crash_dump_threads_src = KITS / 'Opd2515CrashDumpThreads.c'
 dpu_probe_src = KITS / 'Opd2515DpuProbe.cpp'
 runpy.run_path(str(KITS / 'panel_mask.py'))['write_header'](BOARD_OUT / 'Opd2515PanelMask.h')
 hw_survey_src = KITS / 'Opd2515HwSurvey.cpp'
@@ -2445,6 +2446,8 @@ board_tasks = [
     (compile_cpp, agx_accel_src, BOARD_OUT / 'Opd2515AgxAccelerator.o',
      ('-I', str(KITS), '-DXNU_TARGET_OS_OSX=1', '-mgeneral-regs-only'), False),
     (compile_cpp, crash_dump_src, BOARD_OUT / 'Opd2515CrashDump.o',
+         ('-I', str(ROOT / '.cache/xnu-work/osfmk/libsa'), '-mgeneral-regs-only'), True),
+    (compile_c, crash_dump_threads_src, BOARD_OUT / 'Opd2515CrashDumpThreads.o',
          ('-I', str(ROOT / '.cache/xnu-work/osfmk/libsa'), '-mgeneral-regs-only'), True),
     (compile_cpp, dpu_probe_src, BOARD_OUT / 'Opd2515DpuProbe.o', ('-I', str(BOARD_OUT), '-mgeneral-regs-only'), True),
     (compile_cpp, hw_survey_src, BOARD_OUT / 'Opd2515HwSurvey.o', ('-mgeneral-regs-only',), True),
@@ -3271,6 +3274,7 @@ objects = [
     BOARD_OUT / 'Opd2515GpuProbe.o',
     agx_accel_late, BOARD_OUT / 'surf-bindings.o', BOARD_OUT / 'surf-addresses.o',
     BOARD_OUT / 'Opd2515CrashDump.o',
+    BOARD_OUT / 'Opd2515CrashDumpThreads.o',
     BOARD_OUT / 'Opd2515DpuProbe.o',
     BOARD_OUT / 'Opd2515HwSurvey.o',
     BOARD_OUT / 'Opd2515Buttons.o',

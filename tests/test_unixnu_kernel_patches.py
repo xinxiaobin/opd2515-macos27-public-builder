@@ -959,6 +959,51 @@ class UniXnuKernelPatchTests(unittest.TestCase):
             self.assertIn("uint64_t protectionBits() override {", nld_text)
             self.assertIn("IOReturn getProtectionOptions(uint64_t *options) override {", nld_text)
 
+    def test_ws_thread_walk_uses_c_translation_unit(self) -> None:
+        """Mach-private task layouts must never be parsed as IOKit C++.
+
+        XNU's MACH_KERNEL_PRIVATE headers intentionally use C-only constructs
+        (anonymous structs, C99 static array parameters and `new` identifiers).
+        Keep the IOKit command worker in C++ and replay the read-only walk as C.
+        """
+        package = BOARD_DIR / "package"
+        cpp = (package / "Opd2515CrashDump.cpp").read_text(encoding="utf-8")
+        c_path = package / "Opd2515CrashDumpThreads.c"
+        self.assertTrue(c_path.is_file(), "Missing C translation unit for Mach-private thread layouts")
+        c = c_path.read_text(encoding="utf-8")
+        builder = BUILD_DRIVERS_PY.read_text(encoding="utf-8")
+
+        self.assertNotIn("MACH_KERNEL_PRIVATE", cpp)
+        for internal_include in ("<kern/task.h>", "<kern/thread.h>"):
+            self.assertNotIn(f"#include {internal_include}", cpp)
+        self.assertNotIn("void runWsThreads(", cpp)
+        self.assertIn('extern "C" void opd2515_ws_threads(int targetPid);', cpp)
+        self.assertIn("opd2515_ws_threads(__atomic_load_n(&gKillPid, __ATOMIC_ACQUIRE));", cpp)
+
+        self.assertNotIn("IOKit/", c)
+        self.assertNotIn("reinterpret_cast", c)
+        self.assertNotIn("static_cast", c)
+        for needle in (
+            "#include <kern/task.h>", "#include <kern/thread.h>",
+            "#include <mach/thread_info.h>", "#include <sys/proc.h>",
+            "opd2515_ws_threads(int targetPid)",
+            "thread_t threads[96];", "thread_reference(thread);",
+            "thread_deallocate(thread);", "task_lock(task);", "task_unlock(task);",
+            "proc_rele(p);", "thread_info(thread, THREAD_EXTENDED_INFO,",
+            "_Static_assert(sizeof(threads) < 4096,",
+        ):
+            self.assertIn(needle, c)
+        self.assertNotIn("thread_get_state", c)
+
+        self.assertIn("crash_dump_threads_src = KITS / 'Opd2515CrashDumpThreads.c'", builder)
+        self.assertIn(
+            "(compile_c, crash_dump_threads_src, BOARD_OUT / 'Opd2515CrashDumpThreads.o',",
+            builder,
+            "Thread walk must replay the real XNU C record, not the C++ record",
+        )
+        self.assertIn("BOARD_OUT / 'Opd2515CrashDumpThreads.o',", builder)
+        self.assertNotIn("(compile_cpp, crash_dump_threads_src,", builder)
+
     def test_compile_record_uses_real_generated_osfmk_headers(self) -> None:
         """Board replay must see XNU's generated mach_ldebug.h, without fake headers."""
         import hashlib

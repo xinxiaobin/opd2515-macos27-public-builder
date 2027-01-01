@@ -4,15 +4,9 @@
 //     thread stack frames + referenced usedImages over USB-C console (`sm8845_usbcon_printf`).
 //   - `ws [status | threads <pid> | kill [pid]]`: inspect live WindowServer/desktop processes and recover a hung
 //     WindowServer via SIGKILL without rebooting the tablet.
-// The read-only task/thread walk needs XNU's internal queue layouts. Define this
-// before the first include so indirect includes cannot lock in public declarations.
-#ifndef MACH_KERNEL_PRIVATE
-#define MACH_KERNEL_PRIVATE 1
-#endif
+// Mach-private task layouts live in Opd2515CrashDumpThreads.c; keep this
+// IOKit translation unit on XNU's C++-compatible public declarations.
 #include <IOKit/IOLib.h>
-#include <kern/task.h>
-#include <kern/thread.h>
-#include <mach/thread_info.h>
 #include <sys/dirent.h>
 #include <sys/fcntl.h>
 #include <sys/proc.h>
@@ -21,6 +15,8 @@
 #include <sys/vnode.h>
 #include <string.h>
 
+extern "C" void opd2515_ws_threads(int targetPid);
+
 extern "C" {
 void sm8845_usbcon_register_cmd(int (*fn)(const char *line));
 void sm8845_usbcon_printf(const char *fmt, ...) __printflike(1, 2);
@@ -28,8 +24,6 @@ typedef int (*opd_proc_iter_fn)(proc_t, void *);
 extern void proc_iterate(unsigned int flags, opd_proc_iter_fn callout,
                          void *arg, opd_proc_iter_fn filterfn, void *filterarg);
 extern void psignal(proc_t p, int sig);
-extern kern_return_t thread_info(thread_t thread, thread_flavor_t flavor,
-                                 thread_info_t info, mach_msg_type_number_t *count);
 }
 
 namespace {
@@ -425,82 +419,6 @@ void runWsStatus() {
     (void)scanDesktopProcs(true);
 }
 
-// Read-only thread state only. Do not use thread_get_state(): it briefly stops the target thread.
-void runWsThreads(int targetPid) {
-    if (targetPid <= 1) {
-        sm8845_usbcon_printf("\r\n[ws] threads: valid pid required\r\n");
-        return;
-    }
-    proc_t p = proc_find(targetPid);
-    if (!p) {
-        sm8845_usbcon_printf("\r\n[ws] threads: pid %d not found\r\n", targetPid);
-        return;
-    }
-    char procName[48] = {};
-    proc_name(targetPid, procName, sizeof(procName));
-    task_t task = proc_task(p);
-    if (!task) {
-        proc_rele(p);
-        sm8845_usbcon_printf("\r\n[ws] threads: pid %d has no task\r\n", targetPid);
-        return;
-    }
-
-    constexpr uint32_t kMaxThreads = 96u;
-    thread_t *threads = static_cast<thread_t *>(IOMallocData(sizeof(thread_t) * kMaxThreads));
-    if (!threads) {
-        proc_rele(p);
-        sm8845_usbcon_printf("\r\n[ws] threads: allocation failed\r\n");
-        return;
-    }
-
-    bool active = false;
-    uint32_t total = 0;
-    uint32_t count = 0;
-    task_lock(task);
-    active = task->active;
-    if (task->active) {
-        total = task->thread_count > 0 ? static_cast<uint32_t>(task->thread_count) : 0u;
-        thread_t thread = nullptr;
-        queue_iterate(&task->threads, thread, thread_t, task_threads) {
-            if (count >= kMaxThreads) break;
-            thread_reference(thread);
-            threads[count++] = thread;
-        }
-    }
-    task_unlock(task);
-    proc_rele(p);
-
-    sm8845_usbcon_printf("\r\n[ws] threads: pid=%d name=%s active=%u total=%u shown=%u cap=%u\r\n",
-                         targetPid, procName, active ? 1u : 0u, total, count, kMaxThreads);
-    uint32_t errors = 0;
-    for (uint32_t i = 0; i < count; ++i) {
-        thread_t thread = threads[i];
-        const uint64_t tid = thread_tid(thread);
-        thread_extended_info_data_t info = {};
-        mach_msg_type_number_t infoCount = THREAD_EXTENDED_INFO_COUNT;
-        const kern_return_t kr = thread_info(thread, THREAD_EXTENDED_INFO,
-                                             reinterpret_cast<thread_info_t>(&info), &infoCount);
-        if (kr == KERN_SUCCESS) {
-            info.pth_name[MAXTHREADNAMESIZE - 1] = '\0';
-            for (char *s = info.pth_name; *s; ++s) {
-                if (*s < 0x20 || *s >= 0x7f) *s = ' ';
-            }
-            sm8845_usbcon_printf(
-                "[ws]   [%02u] tid=%llu state=%d flags=0x%x sleep=%ds pri=%d/%d cpu=%d name='%s'\r\n",
-                i, (unsigned long long)tid, info.pth_run_state, info.pth_flags,
-                info.pth_sleep_time, info.pth_curpri, info.pth_priority, info.pth_cpu_usage,
-                info.pth_name);
-        } else {
-            ++errors;
-            sm8845_usbcon_printf("[ws]   [%02u] tid=%llu info_error=%d\r\n",
-                                 i, (unsigned long long)tid, kr);
-        }
-        thread_deallocate(thread);
-    }
-    sm8845_usbcon_printf("[ws] threads: END shown=%u errors=%u\r\n", count, errors);
-    IOFreeData(threads, sizeof(thread_t) * kMaxThreads);
-}
-
 void runWsKill(int targetPid) {
     if (targetPid == 0) {
         targetPid = scanDesktopProcs(false);
@@ -589,7 +507,7 @@ void diagWorkerThread(void *, wait_result_t) {
     } else if (mode == kWorkWsKill) {
         runWsKill(__atomic_load_n(&gKillPid, __ATOMIC_ACQUIRE));
     } else if (mode == kWorkWsThreads) {
-        runWsThreads(__atomic_load_n(&gKillPid, __ATOMIC_ACQUIRE));
+        opd2515_ws_threads(__atomic_load_n(&gKillPid, __ATOMIC_ACQUIRE));
     }
 
     __atomic_store_n(&gBusy, 0u, __ATOMIC_RELEASE);
