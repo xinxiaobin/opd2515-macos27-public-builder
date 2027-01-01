@@ -176,6 +176,10 @@ class UfsDriverSimTests(unittest.TestCase):
     def test_a_call_waits_for_all_its_commands(self) -> None:
         self.run_sim("waits_for_all")
 
+    def test_wait_probe_rejects_controlled_early_return(self) -> None:
+        stderr = self.run_sim("waits_for_all_early_return")
+        self.assertIn(": !early:", stderr)
+
     def test_memory_of_a_request_is_let_go(self) -> None:
         # Without an answer the controller has to forget the request before its memory is given back, or there is a panic instead.
         self.run_sim("old_ways", "opd_ufs_recover=1", "opd_ufs_direct=1")

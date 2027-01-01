@@ -203,6 +203,10 @@ static uint64_t f_busy_until, f_busy_after, f_bad_lba = ~0ull;         // BUSY o
 static int f_busy, f_ocs, f_mute, f_mute_after, f_op, f_nolink, f_nostop, f_noclear; static unsigned f_rate; static bool f_each; static uint32_t c_each;    // f_each: only reads and writes stay without an answer, and each group of 16 blocks once
 static uint32_t c_seed = 99u;
 static unsigned c_resets, c_syncs, c_most, c_count[256], c_fua, c_lates, c_ahit_writes;
+// Deterministic waits_for_all probe. All fields except the pointed-to atomic rc are under c_lock.
+static _Atomic int *c_wait_rc;
+static unsigned c_wait_op, c_wait_seen, c_wait_early, c_wait_inject;
+static uint32_t c_wait_pending, c_wait_held;
 #define R(o) c_reg[(o) / 4u]
 static uint32_t rnd(uint32_t *s) { *s = *s * 1103515245u + 12345u; return *s >> 8; }
 static uint8_t *block_at(uint64_t lba) { return lba < 8u ? c_head[lba] : lba - WIN_FIRST < DISK_BLOCKS ? c_disk[lba - WIN_FIRST] : NULL; }
@@ -347,7 +351,18 @@ static bool c_serve(uint32_t slot) {
     struct req q; c_fetch(slot, &q); const uint8_t *u = q.u; uint8_t r[64] = { 0 }; r[3] = u[3];
     uint32_t ocs = 0u; const uint8_t op = u[0] == 0x01u ? u[16] : 0u; const bool io = op == 0x88u || op == 0x8au;
     bool hit = f_op == 0 || f_op == op; const bool chance = f_rate != 0u && u[0] == 0x01u && rnd(&c_seed) % 1000u < f_rate;
-    if (u[0] == 0x01u) { ++c_count[op]; if (op == 0x8au && (u[17] & 8u)) ++c_fua; }
+    if (u[0] == 0x01u) {
+        ++c_count[op];
+        if (op == 0x8au && (u[17] & 8u)) ++c_fua;
+        if (c_wait_rc && op == c_wait_op && c_count[op] == 5u) {
+            // The other three commands are still held here. Sample the caller at that exact point, not after a sleep.
+            if (c_wait_inject) __atomic_store_n(c_wait_rc, -1, __ATOMIC_RELEASE);
+            c_wait_pending = c_pending; c_wait_held = c_held;
+            c_wait_early |= __atomic_load_n(c_wait_rc, __ATOMIC_ACQUIRE) != 99;
+            c_wait_seen = 1u;
+            pthread_cond_broadcast(&c_cond);
+        }
+    }
     if (f_each && hit) hit = io && c_lba(&q) - WIN_FIRST < 512u && !(c_each >> (c_lba(&q) - WIN_FIRST) / 16u & 1u);
     if (f_mute > 0 && hit && u[0] == 0x01u && !(f_mute_after > 0 && f_mute_after--)) { --f_mute; if (f_each) c_each |= 1u << (c_lba(&q) - WIN_FIRST) / 16u; c_keep(slot, &q); return false; }
     if (u[0] == 0x00u) r[0] = 0x20;
@@ -505,8 +520,20 @@ static void load(bool resets) {
     g_stop = true; if (resets) pthread_join(r, NULL);
 }
 static uint32_t pending(void) { pthread_mutex_lock(&c_lock); const uint32_t v = c_pending & 0xffffu; pthread_mutex_unlock(&c_lock); return v; }
-struct job { bool write; uint64_t lba; uint32_t n; uint8_t *p; volatile int rc; pthread_t t; };
-static void *job_run(void *arg) { struct job *j = arg; uint32_t seed = (uint32_t)j->lba; j->rc = io(j->write, j->lba, j->n, j->p, &seed) ? 0 : -1; return NULL; }
+struct job { bool write; uint64_t lba; uint32_t n; uint8_t *p; _Atomic int rc; pthread_t t; };
+static void *job_run(void *arg) {
+    struct job *j = arg; uint32_t seed = (uint32_t)j->lba;
+    const int rc = io(j->write, j->lba, j->n, j->p, &seed) ? 0 : -1;
+    pthread_mutex_lock(&c_lock);
+    if (c_wait_rc == &j->rc) {
+        // Observe the actual return boundary. A timeout/reset that already forgot every command is a legitimate return.
+        if ((c_pending | c_held) != 0u) c_wait_early = 1u;
+        pthread_cond_broadcast(&c_cond);
+    }
+    pthread_mutex_unlock(&c_lock);
+    __atomic_store_n(&j->rc, rc, __ATOMIC_RELEASE);
+    return NULL;
+}
 static void job_start(struct job *j, bool write, uint64_t lba, uint32_t n, uint8_t fill) {
     *j = (struct job){ .write = write, .lba = lba, .n = n, .p = (uint8_t *)take((size_t)n * 4096u), .rc = 99 }; memset(j->p, fill, (size_t)n * 4096u); pthread_create(&j->t, NULL, job_run, j);
 }
@@ -560,11 +587,24 @@ static void s_real_errors(void) {       // what stays an error is reported as on
     }
     f_bad_lba = ~0ull; f_op = 0x35; f_ocs = 100; CHECK(sm8845_ufs_sync() != 0, "nothing was made durable"); f_ocs = 0; CHECK(sm8845_ufs_sync() == 0 && c_syncs == 1u, "the next one works");
 }
-static void s_waits_for_all(void) {     // a call must not return while the controller still has commands with its memory
+static void waits_for_all(bool inject_early) {     // a call must not return while the controller still has commands with its memory
     for (int write = 0; write < 2; ++write) {
-        struct job j; f_bad_lba = WIN_FIRST + 10u; f_hold_lba = WIN_FIRST + 64u; memset(c_count, 0, sizeof c_count); job_start(&j, write, 0, 256u, 3u);
-        for (int i = 0; i < 2000 && c_count[write ? 0x8a : 0x88] < 5u; ++i) real_sleep(100000);
-        real_sleep(20000000);
+        struct job j = { .rc = 99 };
+        pthread_mutex_lock(&c_lock);
+        f_bad_lba = WIN_FIRST + 10u; f_hold_lba = WIN_FIRST + 64u; memset(c_count, 0, sizeof c_count);
+        c_wait_rc = &j.rc; c_wait_op = write ? 0x8au : 0x88u; c_wait_seen = c_wait_early = 0u; c_wait_inject = inject_early;
+        c_wait_pending = c_wait_held = 0u;
+        pthread_mutex_unlock(&c_lock);
+        job_start(&j, write, 0, 256u, 3u);
+        struct timespec until; clock_gettime(CLOCK_REALTIME, &until); until.tv_sec += 5;
+        pthread_mutex_lock(&c_lock);
+        while (!c_wait_seen && pthread_cond_timedwait(&c_cond, &c_lock, &until) != ETIMEDOUT) {}
+        const bool seen = c_wait_seen != 0u, early = c_wait_early != 0u;
+        const uint32_t at_fifth = c_wait_pending | c_wait_held;
+        pthread_mutex_unlock(&c_lock);
+        CHECK(seen, "the fifth command was not observed");
+        CHECK(at_fifth != 0u, "the fifth command was observed with no other command held");
+
         if (j.rc != 99) {
             uint32_t in_flight, alloc, err, done, cpending, cheld, cresets, commands;
             uint64_t hold_lba;
@@ -577,9 +617,11 @@ static void s_waits_for_all(void) {     // a call must not return while the cont
             fprintf(stderr, "WAITS_FOR_ALL %s: rc=%d pending=%#x held=%#x resets=%u hold_lba=%llu commands=%u q_inflight=%#x q_alloc=%#x q_err=%#x q_done=%#x\n",
                 write ? "write" : "read", j.rc, cpending, cheld, cresets, (unsigned long long)hold_lba, commands, in_flight, alloc, err, done);
         }
-        CHECK(j.rc == 99, "returned with %#x still on their way", pending()); f_hold_lba = 0; pthread_join(j.t, NULL); CHECK(j.rc != 0 && !pending(), "result %d", j.rc); f_bad_lba = ~0ull;
+        CHECK(!early, "returned with %#x still on their way", pending()); pthread_mutex_lock(&c_lock); f_hold_lba = 0; pthread_cond_broadcast(&c_cond); pthread_mutex_unlock(&c_lock); pthread_join(j.t, NULL); pthread_mutex_lock(&c_lock); const bool early_after_join = c_wait_early != 0u; c_wait_rc = NULL; c_wait_inject = 0u; pthread_mutex_unlock(&c_lock); CHECK(!early_after_join, "returned while its commands are still pending"); CHECK(j.rc != 0 && !pending(), "result %d", j.rc); f_bad_lba = ~0ull;
     }
 }
+static void s_waits_for_all(void) { waits_for_all(false); }
+static void s_waits_for_all_early_return(void) { waits_for_all(true); }   // the probe itself must reject a controlled early return
 static void s_fua(void) { uint8_t *p = buffer(5); CHECK(sm8845_ufs_write_blocks(WIN_FIRST, 100u, p, 0) == 0 && !c_fua, "not asked for"); CHECK(sm8845_ufs_write_blocks(WIN_FIRST, 100u, p, 1) == 0 && c_fua == 2u, "force unit access: %u commands", c_fua); }
 static void s_silent(void) {    // five requests without an answer; the author's driver gives the disk up after four
     uint8_t *p = buffer(7), *q = buffer(0);
@@ -886,7 +928,7 @@ static const struct { const char *name; void (*fn)(void); int want; } g_all[] = 
 #ifdef HAVE_SLEEP
     { "sleep", s_sleep, 0 },
 #endif
-    { "keeps", s_keeps, 0 }, { "busy", s_busy, 0 }, { "slow_start", s_slow_start, 0 }, { "real_errors", s_real_errors, 0 }, { "waits_for_all", s_waits_for_all, 0 }, { "fua", s_fua, 0 }, { "one_reset", s_one_reset, 0 },
+    { "keeps", s_keeps, 0 }, { "busy", s_busy, 0 }, { "slow_start", s_slow_start, 0 }, { "real_errors", s_real_errors, 0 }, { "waits_for_all", s_waits_for_all, 0 }, { "waits_for_all_early_return", s_waits_for_all_early_return, 1 }, { "fua", s_fua, 0 }, { "one_reset", s_one_reset, 0 },
     { "silent_many", s_silent_many, 0 }, { "silent_pages", s_silent_pages, 0 }, { "silent_more", s_silent_more, 0 }, { "silent_write", s_silent_write, 0 }, { "no_clear", s_no_clear, 42 }, { "few_slots", s_few_slots, 0 },
     { "no_stop_many", s_no_stop_many, 42 }, { "preconditions", s_preconditions, 0 }, { "proof_reset", s_proof_reset, 0 }, { "switch_load", s_switch_load, 0 },
     { "boost", s_boost, 0 }, { "plain", s_plain, 0 }, { "sync", s_sync, 0 }, { "errors", s_errors, 0 }, { "silent", s_silent, 0 }, { "silent_sync", s_silent_sync, 0 }, { "resets", s_resets, 0 },
