@@ -4,8 +4,8 @@ name: Secure Public Build (macOS Boot Image)
 # - Manual `workflow_dispatch` ONLY; no push, PR, or pull_request_target trigger.
 # - Requires this source repository to be PUBLIC and the output repository PRIVATE.
 # - OPD2515_PRIVATE_REPO_TOKEN must grant Contents read/write on exactly one
-#   private repository. The guard checks the token-selected repository list rather
-#   than the source repository's owner-level `.permissions.push` metadata.
+#   private repository. Non-mutating Git dry-run probes verify that the token
+#   cannot write the public source and can write the private output.
 # - The private token is exposed only to the firmware-download and private-upload
 #   steps, never to checkout, setup, third-party dependencies, or compiler steps.
 # - No firmware, boot image, or other binary is uploaded as a public artifact.
@@ -93,33 +93,39 @@ jobs:
             echo "ERROR: Private output repository and least-privilege token are required." >&2
             exit 1
           fi
-          # A public repository's permissions can describe the owner's rights,
-          # not the repositories selected for this fine-grained token.
-          TOKEN_REPOSITORIES="$(GH_TOKEN="${PRIVATE_TOKEN}" gh api user/repos --paginate --method GET \
-            -f per_page=100 -f affiliation=owner,collaborator,organization_member \
-            --jq '.[].full_name' | LC_ALL=C sort -u)"
-          TOKEN_REPO_COUNT=0
-          TOKEN_TARGET_LISTED=false
-          TOKEN_SOURCE_LISTED=false
-          while IFS= read -r repo; do
-            [[ -n "${repo}" ]] || continue
-            TOKEN_REPO_COUNT=$((TOKEN_REPO_COUNT + 1))
-            [[ "${repo}" == "${PRIVATE_REPOSITORY}" ]] && TOKEN_TARGET_LISTED=true
-            [[ "${repo}" == "${REPO_SLUG}" ]] && TOKEN_SOURCE_LISTED=true
-          done <<< "${TOKEN_REPOSITORIES}"
-          printf 'Token repository check: count=%s target_listed=%s source_listed=%s\n' \
-            "${TOKEN_REPO_COUNT}" "${TOKEN_TARGET_LISTED}" "${TOKEN_SOURCE_LISTED}"
-          if [[ "${TOKEN_REPOSITORIES}" != "${PRIVATE_REPOSITORY}" ]]; then
-            echo "ERROR: Token must select exactly the private output repository; broad or missing access detected." >&2
-            exit 1
-          fi
           TARGET_PRIVATE="$(GH_TOKEN="${PRIVATE_TOKEN}" gh api "repos/${PRIVATE_REPOSITORY}" --jq '.private')"
           TARGET_PUSH="$(GH_TOKEN="${PRIVATE_TOKEN}" gh api "repos/${PRIVATE_REPOSITORY}" --jq '.permissions.push // false')"
           if [[ "${TARGET_PRIVATE}" != "true" || "${TARGET_PUSH}" != "true" ]]; then
             echo "ERROR: Token needs Contents read/write on exactly the private output repository." >&2
             exit 1
           fi
-          echo "Compliance guard passed: public source, manual trigger, scoped private output."
+
+          # Test effective token write access without changing any remote ref.
+          # The unique probe ref is never pushed because --dry-run suppresses updates.
+          PROBE_DIR="${RUNNER_TEMP}/opd2515-token-write-probe"
+          git init --quiet "${PROBE_DIR}"
+          git -C "${PROBE_DIR}" -c user.name=token-probe -c user.email=token-probe@localhost \
+            commit --allow-empty --quiet -m token-probe
+          probe_git_write() {
+            local slug="$1"
+            GIT_TERMINAL_PROMPT=0 git -C "${PROBE_DIR}" \
+              -c credential.helper= \
+              -c 'credential.helper=!f() { printf "%s\n" "username=x-access-token" "password=${PRIVATE_TOKEN}"; }; f' \
+              push --dry-run --porcelain \
+              "https://github.com/${slug}.git" \
+              "HEAD:refs/heads/opd2515-token-write-probe" \
+              >/dev/null 2>&1
+          }
+          if probe_git_write "${REPO_SLUG}"; then
+            echo "ERROR: Dry-run probe confirmed that the token can write the public source repository." >&2
+            exit 1
+          fi
+          if ! probe_git_write "${PRIVATE_REPOSITORY}"; then
+            echo "ERROR: Dry-run probe could not confirm Contents write access on the private output repository." >&2
+            exit 1
+          fi
+          rm -rf "${PROBE_DIR}"
+          echo "Compliance guard passed: public source, manual trigger, dry-run-verified private output."
 
       - name: Checkout repository
         uses: actions/checkout@v4
