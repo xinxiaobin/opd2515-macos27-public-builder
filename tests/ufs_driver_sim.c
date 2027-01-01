@@ -356,9 +356,9 @@ static bool c_serve(uint32_t slot) {
         if (op == 0x8au && (u[17] & 8u)) ++c_fua;
         if (c_wait_rc && op == c_wait_op && c_count[op] == 5u) {
             // The other three commands are still held here. Sample the caller at that exact point, not after a sleep.
-            if (c_wait_inject) __atomic_store_n(c_wait_rc, -1, __ATOMIC_RELEASE);
+            if (c_wait_inject) *c_wait_rc = -1;
             c_wait_pending = c_pending; c_wait_held = c_held;
-            c_wait_early |= __atomic_load_n(c_wait_rc, __ATOMIC_ACQUIRE) != 99;
+            c_wait_early |= *c_wait_rc != 99;
             c_wait_seen = 1u;
             pthread_cond_broadcast(&c_cond);
         }
@@ -531,7 +531,7 @@ static void *job_run(void *arg) {
         pthread_cond_broadcast(&c_cond);
     }
     pthread_mutex_unlock(&c_lock);
-    __atomic_store_n(&j->rc, rc, __ATOMIC_RELEASE);
+    j->rc = rc;
     return NULL;
 }
 static void job_start(struct job *j, bool write, uint64_t lba, uint32_t n, uint8_t fill) {
