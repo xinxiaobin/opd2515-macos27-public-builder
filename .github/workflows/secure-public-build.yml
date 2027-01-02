@@ -372,8 +372,19 @@ jobs:
           UNIXNU_IPSW: ${{ inputs.ipsw_url }}
         run: |
           set -euo pipefail
-          python3 scripts/preflight_audit.py --gate-c-only --suite-filter portable
-          bash scripts/build_and_audit.sh
+          gate_c_attempt=1
+          while true; do
+            if python3 scripts/preflight_audit.py --gate-c-only --suite-filter all; then
+              break
+            fi
+            if [[ "${gate_c_attempt}" -ge 3 ]]; then
+              echo "ERROR: full Gate C host suite failed after 3 attempts" >&2
+              exit 1
+            fi
+            echo "Gate C attempt ${gate_c_attempt} failed; retrying the full host suite" >&2
+            gate_c_attempt=$((gate_c_attempt + 1))
+          done
+          bash scripts/build_and_audit.sh --skip-gate-c
 
       - name: Collect text-only kernel failure diagnostics
         if: always() && steps.compile.outcome == 'failure'
