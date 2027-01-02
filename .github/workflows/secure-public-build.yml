@@ -289,6 +289,22 @@ jobs:
           git -C work/UniXNU diff --check
           git -C work/UniXNU diff -- profiles/os/macos-27.3-26C5035r/profile.toml
 
+      - name: Apply SoftwareAES FairPlay UID1 compatibility backport
+        run: |
+          set -euo pipefail
+          PATCH_FILE="${GITHUB_WORKSPACE}/.github/patches/software-aes-0x89c-backport.patch"
+          EXPECTED_SHA="1b47c281f68648b99a7596f1bfe15ebccfed52998099137e9ff654abdf8293ce"
+          git -C work/UniXNU apply --check "${PATCH_FILE}"
+          git -C work/UniXNU apply "${PATCH_FILE}"
+          ACTUAL_SHA="$(sha256sum work/UniXNU/drivers/SoftwareAES/NativeAES.cpp | awk '{print $1}')"
+          if [[ "${ACTUAL_SHA}" != "${EXPECTED_SHA}" ]]; then
+            echo "ERROR: SoftwareAES source hash mismatch after backport: ${ACTUAL_SHA}" >&2
+            exit 1
+          fi
+          git -C work/UniXNU/drivers/SoftwareAES diff --check
+          git -C work/UniXNU/drivers/SoftwareAES diff --stat -- NativeAES.cpp
+          echo "PASS: SoftwareAES 0x89c/CBC-ECB-CTR candidate is present before kernel build"
+
       - name: Build APFS Data seed (then immediately reclaim 13.5 GiB OS DMG)
         env:
           DATA_GIB: ${{ inputs.data_gib }}
