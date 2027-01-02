@@ -305,6 +305,22 @@ jobs:
           git -C work/UniXNU/drivers/SoftwareAES diff --stat -- NativeAES.cpp
           echo "PASS: SoftwareAES 0x89c/CBC-ECB-CTR candidate is present before kernel build"
 
+      - name: Backport AppleKeyStore software reference keys for FairPlay
+        run: |
+          set -euo pipefail
+          AKS_COMMIT="25b0619fcd700be9e3d0289c7a6b7404a6f69df5"
+          AKS_DIR="/tmp/opd-aks-refkey"
+          rm -rf "${AKS_DIR}"
+          mkdir -p "${AKS_DIR}"
+          curl -fsSL "https://github.com/UniXNU/AppleKeyStoreState/archive/${AKS_COMMIT}.tar.gz" -o /tmp/opd-aks.tar.gz
+          tar -xzf /tmp/opd-aks.tar.gz -C "${AKS_DIR}" --strip-components=1
+          [[ "$(shasum -a 256 "${AKS_DIR}/NativeKeyStoreEvents.cpp" | awk '{print $1}')" == "c12a09fbfa8cb34f2af70c9bd7f648bf8a3a43b6a253f8b58de3a117f6f13c24" ]]
+          [[ "$(shasum -a 256 "${AKS_DIR}/NativeKeyStoreRefKey.h" | awk '{print $1}')" == "e31348be58b69b101d190505368b275cc3dbe3fa207e250d8d7c577501eea4c2" ]]
+          cp "${AKS_DIR}"/NativeKeyStore*.h "${AKS_DIR}/NativeKeyStoreEvents.cpp" work/UniXNU/drivers/AppleKeyStoreState/
+          grep -q 'kSelRefKey = 43' work/UniXNU/drivers/AppleKeyStoreState/NativeKeyStoreEvents.cpp
+          grep -q 'aks-refkey' work/UniXNU/drivers/AppleKeyStoreState/NativeKeyStoreEvents.cpp
+          echo "PASS: AppleKeyStoreState selector 43 software RefKey implementation is present before kernel build"
+
       - name: Build APFS Data seed (then immediately reclaim 13.5 GiB OS DMG)
         env:
           DATA_GIB: ${{ inputs.data_gib }}
