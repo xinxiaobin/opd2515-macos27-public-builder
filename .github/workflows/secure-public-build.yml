@@ -289,21 +289,19 @@ jobs:
           git -C work/UniXNU diff --check
           git -C work/UniXNU diff -- profiles/os/macos-27.3-26C5035r/profile.toml
 
-      - name: Apply SoftwareAES FairPlay UID1 compatibility backport
+      - name: Install SoftwareAES FairPlay UID1 selectors and diagnostics
         run: |
           set -euo pipefail
-          PATCH_FILE="${GITHUB_WORKSPACE}/.github/patches/software-aes-0x89c-backport.patch"
-          EXPECTED_SHA="1b47c281f68648b99a7596f1bfe15ebccfed52998099137e9ff654abdf8293ce"
-          git -C work/UniXNU apply --check "${PATCH_FILE}"
-          git -C work/UniXNU apply "${PATCH_FILE}"
+          EXPECTED_SHA="38702544f59a7837f56f6c4ba5f5758baf19c7cbcf48dfd878829a0593104d55"
+          cp .github/patches/software-aes/NativeAES.cpp work/UniXNU/drivers/SoftwareAES/NativeAES.cpp
           ACTUAL_SHA="$(sha256sum work/UniXNU/drivers/SoftwareAES/NativeAES.cpp | awk '{print $1}')"
           if [[ "${ACTUAL_SHA}" != "${EXPECTED_SHA}" ]]; then
-            echo "ERROR: SoftwareAES source hash mismatch after backport: ${ACTUAL_SHA}" >&2
+            echo "ERROR: SoftwareAES source hash mismatch: ${ACTUAL_SHA}" >&2
             exit 1
           fi
-          git -C work/UniXNU/drivers/SoftwareAES diff --check
-          git -C work/UniXNU/drivers/SoftwareAES diff --stat -- NativeAES.cpp
-          echo "PASS: SoftwareAES 0x89c/CBC-ECB-CTR candidate is present before kernel build"
+          grep -q 'kFairPlayDecryptKeySelector = 0x89d' work/UniXNU/drivers/SoftwareAES/NativeAES.cpp
+          grep -q 'native_aes_fairplay_89d_uses' work/UniXNU/drivers/SoftwareAES/NativeAES.cpp
+          echo "PASS: SoftwareAES 0x89c/0x89d with modes, nullable IV and query counters is present before kernel build"
 
       - name: Backport AppleKeyStore selector 43 software reference keys (stack-safe)
         run: |
@@ -321,6 +319,17 @@ jobs:
           [[ "$(shasum -a 256 work/UniXNU/drivers/AppleKeyStoreState/NativeKeyStoreRefKey.h | awk '{print $1}')" == "b18756cf5afafa06100e7e82e8722a6007963a3473c4ecd4ac4167521204ef44" ]]
           grep -q 'kSelRefKey = 43' work/UniXNU/drivers/AppleKeyStoreState/NativeKeyStoreEvents.cpp
           grep -q 'aks-refkey' work/UniXNU/drivers/AppleKeyStoreState/NativeKeyStoreEvents.cpp
+          python3 - <<'PY'
+          from pathlib import Path
+          path = Path("board/opd2515/scripts/build-opd2515-drivers.py")
+          text = path.read_text()
+          old = "compile_cpp(keyevents_src, BOARD_OUT / 'NativeKeyStoreEvents.o', ('-I', str(KITS)))"
+          new = ("compile_cpp(keyevents_src, BOARD_OUT / 'NativeKeyStoreEvents.o', "
+                 "('-I', str(KITS), '-I', str(keyevents_original.parent)))")
+          assert text.count(old) == 1, text.count(old)
+          path.write_text(text.replace(old, new))
+          PY
+          grep -q 'str(keyevents_original.parent)' board/opd2515/scripts/build-opd2515-drivers.py
           echo "PASS: stack-safe AppleKeyStore selector 43 integration is present before kernel build"
 
 
