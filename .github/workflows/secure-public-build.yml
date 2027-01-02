@@ -305,7 +305,7 @@ jobs:
           git -C work/UniXNU/drivers/SoftwareAES diff --stat -- NativeAES.cpp
           echo "PASS: SoftwareAES 0x89c/CBC-ECB-CTR candidate is present before kernel build"
 
-      - name: Backport AppleKeyStore software reference keys for FairPlay
+      - name: Backport AppleKeyStore selector 43 software reference keys (stack-safe)
         run: |
           set -euo pipefail
           AKS_COMMIT="25b0619fcd700be9e3d0289c7a6b7404a6f69df5"
@@ -314,59 +314,15 @@ jobs:
           mkdir -p "${AKS_DIR}"
           curl -fsSL "https://github.com/UniXNU/AppleKeyStoreState/archive/${AKS_COMMIT}.tar.gz" -o /tmp/opd-aks.tar.gz
           tar -xzf /tmp/opd-aks.tar.gz -C "${AKS_DIR}" --strip-components=1
-          [[ "$(shasum -a 256 "${AKS_DIR}/NativeKeyStoreEvents.cpp" | awk '{print $1}')" == "c12a09fbfa8cb34f2af70c9bd7f648bf8a3a43b6a253f8b58de3a117f6f13c24" ]]
           [[ "$(shasum -a 256 "${AKS_DIR}/NativeKeyStoreRefKey.h" | awk '{print $1}')" == "e31348be58b69b101d190505368b275cc3dbe3fa207e250d8d7c577501eea4c2" ]]
-          cp "${AKS_DIR}"/NativeKeyStore*.h "${AKS_DIR}/NativeKeyStoreEvents.cpp" work/UniXNU/drivers/AppleKeyStoreState/
+          cp .github/patches/aks-minref/NativeKeyStoreEvents.cpp work/UniXNU/drivers/AppleKeyStoreState/NativeKeyStoreEvents.cpp
+          cp .github/patches/aks-minref/NativeKeyStoreRefKey.h work/UniXNU/drivers/AppleKeyStoreState/NativeKeyStoreRefKey.h
+          [[ "$(shasum -a 256 work/UniXNU/drivers/AppleKeyStoreState/NativeKeyStoreEvents.cpp | awk '{print $1}')" == "f3a4448ac3c8ad059b4f48078739a1ef2e7629ff46c48c346ae34812b768e424" ]]
+          [[ "$(shasum -a 256 work/UniXNU/drivers/AppleKeyStoreState/NativeKeyStoreRefKey.h | awk '{print $1}')" == "b18756cf5afafa06100e7e82e8722a6007963a3473c4ecd4ac4167521204ef44" ]]
           grep -q 'kSelRefKey = 43' work/UniXNU/drivers/AppleKeyStoreState/NativeKeyStoreEvents.cpp
           grep -q 'aks-refkey' work/UniXNU/drivers/AppleKeyStoreState/NativeKeyStoreEvents.cpp
-          echo "PASS: AppleKeyStoreState selector 43 software RefKey implementation is present before kernel build"
+          echo "PASS: stack-safe AppleKeyStore selector 43 integration is present before kernel build"
 
-      - name: Adapt board key store assembly to selector 43 upstream
-        run: |
-          set -euo pipefail
-          python3 - <<'PY'
-          from pathlib import Path
-          path = Path("board/opd2515/scripts/build-opd2515-drivers.py")
-          text = path.read_text()
-          old = r'''# Build a private copy of AppleKeyStoreState 309cf58, as for NativeLegacyDisplay.
-          # Drop this backport once the OPD2515 pin includes UniXNU/AppleKeyStoreState#4.
-          keyevents_original = ROOT / 'drivers/AppleKeyStoreState/NativeKeyStoreEvents.cpp'
-          keyevents_text = keyevents_original.read_text()
-          state_check = '(int32_t)args->scalarInput[0] < -3'
-          state_cases = keyevents_text.partition('case kSelExtendedDeviceState:')[2].partition('case kSelWrapKey:')[0]
-          require(state_cases.count(state_check) == 1 and keyevents_text.count(state_check) == 1,
-                  'AppleKeyStoreState query changed: recheck the OPD2515 system keychain backport')
-          state_labels = '        case kSelDeviceState:\n        case kSelExtendedDeviceState: {'
-          require(keyevents_text.count(state_labels) == 1 and keyevents_text.count('case kSelDeviceState:') == 1
-                  and keyevents_text.count('case kSelExtendedDeviceState:') == 1 and 'case 31:' not in keyevents_text,
-                  'AppleKeyStoreState dispatch changed: recheck the OPD2515 selector 31 backport')
-          config_case = """        case 31: // aks_get_configuration
-                      rc = opd2515_aks::getConfiguration(*args, {
-                          kIOReturnBadArgument, kAksUnsupported, kIOReturnNoSpace, kIOReturnVMError});
-                      break;
-          """
-          keyevents_src = BOARD_OUT / 'NativeKeyStoreEvents.cpp'
-          keyevents_text = keyevents_text.replace(state_check, 'opd2515_aks::isPerUserStateHandle(args->scalarInput[0])')
-          keyevents_text = keyevents_text.replace(state_labels, config_case + state_labels)
-          write_if_changed(keyevents_src, '#include "Opd2515KeyStoreState.h"\n#include "Opd2515KeyStoreConfig.h"\n' + keyevents_text)
-          compile_cpp(keyevents_src, BOARD_OUT / 'NativeKeyStoreEvents.o', ('-I', str(KITS)))
-          '''
-          new = r'''# The 25b0619 AppleKeyStoreState already carries the per-user state rules and
-          # selector 31 that the 309cf58 board backport added. Compile it in place.
-          keyevents_original = ROOT / 'drivers/AppleKeyStoreState/NativeKeyStoreEvents.cpp'
-          keyevents_text = keyevents_original.read_text()
-          require('kSelRefKey = 43' in keyevents_text and 'kSelGetConfiguration' in keyevents_text and
-                  'perUserNotFoundEnabled' in keyevents_text and 'bagIsUserScoped' in keyevents_text,
-                  'AppleKeyStoreState new upstream is missing selector 43 or the board per-user/selector 31 rules')
-          keyevents_src = keyevents_original
-          compile_cpp(keyevents_src, BOARD_OUT / 'NativeKeyStoreEvents.o', ('-I', str(KITS)))
-          '''
-          if text.count(old) != 1:
-              raise SystemExit("expected one 309cf58 AppleKeyStoreState build block")
-          path.write_text(text.replace(old, new))
-          PY
-          grep -q 'kSelRefKey = 43' board/opd2515/scripts/build-opd2515-drivers.py
-          echo "PASS: board driver assembly will compile the selector 43 upstream in place"
 
       - name: Build APFS Data seed (then immediately reclaim 13.5 GiB OS DMG)
         env:
