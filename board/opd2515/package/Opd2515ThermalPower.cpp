@@ -106,6 +106,29 @@ extern volatile uint64_t opd2515_ui_touch_abs;
 extern volatile uint64_t opd2515_ui_hid_abs;
 extern volatile uint32_t native_legacy_swap_accepted_count;
 
+// Read-only storage diagnostics; counters are owned by RootWindows/RamBlock/UFS.
+extern volatile uint32_t opd2515_ufs_iokit_read_errors;
+extern volatile uint32_t opd2515_root_window_read_failures;
+extern volatile uint32_t opd2515_root_window_integrity_failures;
+extern volatile uint64_t opd2515_root_window_requests;
+extern volatile uint64_t opd2515_root_window_verified_blocks;
+extern volatile uint32_t native_ram_block_ready;
+extern volatile uint64_t native_ram_block_reads;
+extern volatile uint64_t native_ram_block_writes;
+extern volatile uint64_t native_ram_block_failures;
+extern volatile uint32_t native_data_persist_state;
+extern volatile uint32_t native_data_persist_header;
+extern volatile uint32_t native_data_persist_gpt;
+extern volatile uint32_t native_data_persist_gpt_window;
+extern volatile uint32_t native_data_persist_gpt_after;
+extern volatile uint32_t native_data_write_back;
+extern volatile uint64_t native_data_persist_loaded;
+extern volatile uint64_t native_data_persist_writes;
+extern volatile uint64_t native_data_persist_syncs;
+extern volatile uint64_t native_data_persist_errors;
+extern volatile uint64_t native_data_persist_first_lba;
+extern volatile uint64_t native_data_persist_present;
+
 // Read-only FairPlay/KeyStore call metadata; no key material is exposed.
 extern volatile uint32_t native_keyevents_stage;
 extern volatile uint32_t native_keyevents_refused_opens;
@@ -1701,6 +1724,38 @@ static void dumpSysSnap(bool pollScmi) {
 }
 
 __attribute__((noinline))
+static void dumpStorageDiag() {
+    // Counter snapshots only: no storage I/O, reset, mount, allocation or state change.
+    sm8845_usbcon_printf(
+        "\r\n[storage] root requests=%llu verified=%llu read_fail=%u integrity_fail=%u ufs_iokit_read_fail=%u\r\n",
+        (unsigned long long)__atomic_load_n(&opd2515_root_window_requests, __ATOMIC_ACQUIRE),
+        (unsigned long long)__atomic_load_n(&opd2515_root_window_verified_blocks, __ATOMIC_ACQUIRE),
+        __atomic_load_n(&opd2515_root_window_read_failures, __ATOMIC_ACQUIRE),
+        __atomic_load_n(&opd2515_root_window_integrity_failures, __ATOMIC_ACQUIRE),
+        __atomic_load_n(&opd2515_ufs_iokit_read_errors, __ATOMIC_ACQUIRE));
+    sm8845_usbcon_printf(
+        "[storage] ramblock ready=%u reads=%llu writes=%llu failures=%llu\r\n",
+        __atomic_load_n(&native_ram_block_ready, __ATOMIC_ACQUIRE),
+        (unsigned long long)__atomic_load_n(&native_ram_block_reads, __ATOMIC_ACQUIRE),
+        (unsigned long long)__atomic_load_n(&native_ram_block_writes, __ATOMIC_ACQUIRE),
+        (unsigned long long)__atomic_load_n(&native_ram_block_failures, __ATOMIC_ACQUIRE));
+    sm8845_usbcon_printf(
+        "[storage] persist state=%u header=%u gpt=%u/%u/%u write_back=%u loaded=%llu writes=%llu syncs=%llu errors=%llu first_lba=%llu present=%llu\r\n",
+        __atomic_load_n(&native_data_persist_state, __ATOMIC_ACQUIRE),
+        __atomic_load_n(&native_data_persist_header, __ATOMIC_ACQUIRE),
+        __atomic_load_n(&native_data_persist_gpt, __ATOMIC_ACQUIRE),
+        __atomic_load_n(&native_data_persist_gpt_window, __ATOMIC_ACQUIRE),
+        __atomic_load_n(&native_data_persist_gpt_after, __ATOMIC_ACQUIRE),
+        __atomic_load_n(&native_data_write_back, __ATOMIC_ACQUIRE),
+        (unsigned long long)__atomic_load_n(&native_data_persist_loaded, __ATOMIC_ACQUIRE),
+        (unsigned long long)__atomic_load_n(&native_data_persist_writes, __ATOMIC_ACQUIRE),
+        (unsigned long long)__atomic_load_n(&native_data_persist_syncs, __ATOMIC_ACQUIRE),
+        (unsigned long long)__atomic_load_n(&native_data_persist_errors, __ATOMIC_ACQUIRE),
+        (unsigned long long)__atomic_load_n(&native_data_persist_first_lba, __ATOMIC_ACQUIRE),
+        (unsigned long long)__atomic_load_n(&native_data_persist_present, __ATOMIC_ACQUIRE));
+}
+
+__attribute__((noinline))
 static void dumpPmIdle(bool doProbe) {
     if (doProbe) {
         uint32_t ver = 0u;
@@ -1904,6 +1959,7 @@ enum Stage7Cmd : uint32_t {
     kCmdWhy            = 38,
     kCmdUfsAh8Status   = 39,
     kCmdUfsAh8Set      = 40,
+    kCmdSysStorage     = 41,
 };
 
 static volatile uint32_t gPendingCmd = kCmdNone;
@@ -2025,6 +2081,9 @@ static void stage7Worker(void *, wait_result_t) {
         break;
     case kCmdFreqLoad:       runCpuLoadBench(a0, a1); break;
     case kCmdSysSnap:        dumpSysSnap(true); break;
+    case kCmdSysStorage:
+        dumpStorageDiag();
+        break;
     case kCmdSysHealth:
         opd2515_hwmon_dump_health();
         break;
@@ -2383,6 +2442,9 @@ static int parseStage7Cmd(const char *line) {
     }
     if (strcmp(line, "sys health") == 0) {
         dispatchStage7(kCmdSysHealth); return 1;
+    }
+    if (strcmp(line, "sys storage") == 0) {
+        dispatchStage7(kCmdSysStorage); return 1;
     }
     if (strcmp(line, "sys id") == 0) {
         dispatchStage7(kCmdSysId); return 1;
