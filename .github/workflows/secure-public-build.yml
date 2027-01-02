@@ -326,7 +326,7 @@ jobs:
           set -euo pipefail
           python3 - <<'PY'
           from pathlib import Path
-          path = Path("work/UniXNU/board/opd2515/scripts/build-opd2515-drivers.py")
+          path = Path("board/opd2515/scripts/build-opd2515-drivers.py")
           text = path.read_text()
           old = r'''# Build a private copy of AppleKeyStoreState 309cf58, as for NativeLegacyDisplay.
           # Drop this backport once the OPD2515 pin includes UniXNU/AppleKeyStoreState#4.
@@ -365,7 +365,7 @@ jobs:
               raise SystemExit("expected one 309cf58 AppleKeyStoreState build block")
           path.write_text(text.replace(old, new))
           PY
-          grep -q 'kSelRefKey = 43' work/UniXNU/board/opd2515/scripts/build-opd2515-drivers.py
+          grep -q 'kSelRefKey = 43' board/opd2515/scripts/build-opd2515-drivers.py
           echo "PASS: board driver assembly will compile the selector 43 upstream in place"
 
       - name: Build APFS Data seed (then immediately reclaim 13.5 GiB OS DMG)
